@@ -1,0 +1,49 @@
+[package]
+name = "nyckel"
+version = "0.2.0"
+edition = "2024"
+description = "A fluid, native music player for Navidrome, Jellyfin and other Subsonic servers"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/luxenux/nyckel"
+readme = "README.md"
+publish = false
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "wayland", "x11", "system_fonts", "clipboard", "accesskit"] }
+egui = { version = "0.38.1", default-features = false }
+egui_glow = "0.38.1"
+glow = "0.17"
+egui-phosphor = { version = "0.15.0", default-features = false, features = ["regular", "fill"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav", "symphonia-alac", "symphonia-aiff"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls", "gzip"] }
+serde_json = "1"
+md-5 = "0.11"
+crossbeam-channel = "0.5"
+yaml-rust2 = { version = "0.13", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Desktop media controls. The accessibility layer already brings this same version in.
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+native-tls = "0.2"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[features]
+# Scripted input, fixed time step and frame capture. Used for screenshots and visual checks.
+capture = []
+# Builds OpenSSL into the Linux program, so one download runs on every distribution whatever version it has.
+portable = ["native-tls/vendored"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3

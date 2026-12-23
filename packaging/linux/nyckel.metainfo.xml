@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.luxenux.nyckel</id>
+  <name>Nyckel</name>
+  <summary>Play the music on your own server</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.luxenux"><name>luxenux</name></developer>
+  <description>
+    <p>Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers. It is written in Rust, moves smoothly, and takes its colours from the cover of whatever is playing.</p>
+    <ul>
+      <li>Lyrics that light up word by word, with translations</li>
+      <li>Gapless albums, crossfade and even loudness</li>
+      <li>A ten-band equalizer</li>
+      <li>Playlists, internet radio, downloads and a sleep timer</li>
+      <li>No tracking and no accounts besides your own server</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">nyckel.desktop</launchable>
+  <provides><binary>nyckel</binary></provides>
+  <url type="homepage">https://github.com/luxenux/nyckel</url>
+  <url type="bugtracker">https://github.com/luxenux/nyckel/issues</url>
+  <url type="vcs-browser">https://github.com/luxenux/nyckel</url>
+  <screenshots>
+    <screenshot type="default"><caption>Home</caption><image>https://raw.githubusercontent.com/luxenux/nyckel/main/media/home-light.webp</image></screenshot>
+    <screenshot><caption>Album</caption><image>https://raw.githubusercontent.com/luxenux/nyckel/main/media/album-dark.webp</image></screenshot>
+    <screenshot><caption>Equalizer</caption><image>https://raw.githubusercontent.com/luxenux/nyckel/main/media/equalizer-dark.webp</image></screenshot>
+  </screenshots>
+  <supports><control>pointing</control><control>keyboard</control></supports>
+  <requires><display_length compare="ge">980</display_length></requires>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="0.2.0" date="2026-12-22"><description><p>First public release.</p></description></release></releases>
+</component>

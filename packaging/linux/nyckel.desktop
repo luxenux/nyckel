@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Nyckel
+GenericName=Music Player
+Comment=Play the music on your own server
+Exec=nyckel
+TryExec=nyckel
+Icon=nyckel
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;
+Keywords=music;audio;player;songs;albums;lyrics;radio;equalizer;navidrome;jellyfin;subsonic;
+StartupWMClass=nyckel

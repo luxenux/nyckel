@@ -1,0 +1,213 @@
+//! One interface over two kinds of music server: Subsonic (Navidrome and friends) and Jellyfin.
+//! Blocking, called from worker threads only.
+use crate::{jellyfin, lyrics::{self, Lyrics}, store::{self, Server}};
+use md5::{Digest, Md5};
+use serde_json::{Value, json};
+use std::{io::{Read, Write}, path::PathBuf, sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}}, time::Duration};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Kind { #[default] Subsonic, Jellyfin }
+/// What a favourite or a rating is attached to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum What { Song, Album }
+
+#[derive(Clone, Debug, Default)]
+pub struct Album { pub id: String, pub name: String, pub artist: String, pub artist_id: String, pub cover: String, pub year: u32, pub songs: u32, pub secs: u32, pub created: String, pub genres: Vec<String>, pub starred: bool, pub rating: u8 }
+/// `entry` identifies a song's place in a Jellyfin playlist; `live` is set for radio, to the stream's address.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Song { pub id: String, pub title: String, pub artist: String, pub artist_id: String, pub album: String, pub album_id: String, pub cover: String, pub secs: f32, pub track: u32, pub starred: bool, pub suffix: String, pub gain: f32, pub album_gain: f32, pub rating: u8, pub genre: String, pub entry: String, pub live: String }
+#[derive(Clone, Debug, Default)]
+pub struct Artist { pub id: String, pub name: String, pub albums: u32 }
+#[derive(Clone, Debug, Default)]
+pub struct Playlist { pub id: String, pub name: String, pub songs: u32, pub locked: bool }
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Genre { pub name: String, pub albums: u32, pub songs: u32 }
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Station { pub id: String, pub name: String, pub url: String }
+#[derive(Default)]
+pub struct Found { pub artists: Vec<Artist>, pub albums: Vec<Arc<Album>>, pub songs: Vec<Arc<Song>> }
+
+impl Song {
+    pub fn to_json(&self) -> Value { json!({ "id": self.id, "title": self.title, "artist": self.artist, "artistId": self.artist_id, "album": self.album, "albumId": self.album_id, "coverArt": self.cover, "duration": self.secs, "track": self.track, "suffix": self.suffix, "genre": self.genre, "userRating": self.rating, "starred": if self.starred { json!("yes") } else { Value::Null }, "replayGain": { "trackGain": self.gain, "albumGain": self.album_gain }, "live": self.live }) }
+    pub fn from_json(v: &Value) -> Arc<Song> { let mut x = Arc::unwrap_or_clone(song(v)); x.live = s(v, "live"); Arc::new(x) }
+}
+impl Station { pub fn song(&self) -> Arc<Song> { Arc::new(Song { id: format!("radio-{}", self.id), title: self.name.clone(), artist: "Radio".into(), live: self.url.clone(), ..Default::default() }) } }
+
+#[derive(Clone)]
+pub struct Api { pub server: Server, pub device: String, pub kbps: Arc<AtomicU32>, agent: ureq::Agent }
+
+pub(crate) fn s(v: &Value, k: &str) -> String { v[k].as_str().unwrap_or_default().to_owned() }
+pub(crate) fn n(v: &Value, k: &str) -> u32 { v[k].as_u64().unwrap_or(0) as u32 }
+pub(crate) fn list<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> { v[k].as_array().into_iter().flatten() }
+fn album(v: &Value) -> Arc<Album> {
+    let mut genres: Vec<String> = list(v, "genres").map(|g| s(g, "name")).filter(|g| !g.is_empty()).collect(); if genres.is_empty() && v["genre"].is_string() { genres.push(s(v, "genre")) }
+    Arc::new(Album { id: s(v, "id"), name: s(v, "name"), artist: s(v, "artist"), artist_id: s(v, "artistId"), cover: s(v, "coverArt"), year: n(v, "year"), songs: n(v, "songCount"), secs: n(v, "duration"), created: s(v, "created"), genres, starred: v["starred"].is_string(), rating: n(v, "userRating").min(5) as u8 })
+}
+fn song(v: &Value) -> Arc<Song> { let gain = |k: &str| v["replayGain"][k].as_f64().unwrap_or(0.0) as f32; Arc::new(Song { id: s(v, "id"), title: s(v, "title"), artist: s(v, "artist"), artist_id: s(v, "artistId"), album: s(v, "album"), album_id: s(v, "albumId"), cover: s(v, "coverArt"), secs: v["duration"].as_f64().unwrap_or(0.0) as f32, track: n(v, "track"), starred: v["starred"].is_string(), suffix: s(v, "suffix"), gain: gain("trackGain"), album_gain: gain("albumGain"), rating: n(v, "userRating").min(5) as u8, genre: s(v, "genre"), ..Default::default() }) }
+fn artist(v: &Value) -> Artist { Artist { id: s(v, "id"), name: s(v, "name"), albums: n(v, "albumCount") } }
+pub fn enc(t: &str) -> String { t.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
+pub fn random_hex(bytes: usize) -> String {
+    let mut seed = vec![0u8; bytes];
+    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut seed)).is_err() { let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos().to_le_bytes(); for (i, b) in seed.iter_mut().enumerate() { *b = t[i % 16].wrapping_add(i as u8) } }
+    seed.iter().map(|b| format!("{b:02x}")).collect()
+}
+/// Addresses that can only be on your own network, where plain http is normal.
+fn at_home(host: &str) -> bool {
+    let h = host.split(['/', ':']).next().unwrap_or(""); let v4: Vec<u8> = h.split('.').filter_map(|x| x.parse().ok()).collect();
+    h == "localhost" || !h.contains('.') || [".local", ".lan", ".home", ".home.arpa", ".internal"].iter().any(|t| h.ends_with(t)) || v4.len() == 4 && matches!((v4[0], v4[1]), (127, _) | (10, _) | (192, 168) | (172, 16..=31) | (100, 64..=127))
+}
+/// Formats the built-in decoder reads. Everything else is asked for as MP3.
+pub fn native(suffix: &str) -> bool { ["mp3", "flac", "m4a", "aac", "ogg", "wav", "aiff", "aif", "mp4", "alac"].contains(&suffix.to_ascii_lowercase().as_str()) }
+
+pub type R<T> = Result<T, String>;
+const WRONG: &str = "Wrong username or password.";
+
+impl Api {
+    pub fn new(server: Server, device: String, kbps: Arc<AtomicU32>) -> Api {
+        // The system certificate store, so a home CA that the OS trusts works here too.
+        let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+        let agent = ureq::Agent::config_builder().tls_config(tls).timeout_connect(Some(Duration::from_secs(8))).timeout_recv_response(Some(Duration::from_secs(20))).user_agent(concat!("Nyckel/", env!("CARGO_PKG_VERSION"))).build().new_agent();
+        Api { server, device, kbps, agent }
+    }
+    fn jf(&self) -> bool { self.server.kind == Kind::Jellyfin }
+
+    /// Works out what kind of server answers at an address, then signs in. The password is only sent once that is known.
+    pub fn login(base: &str, user: &str, pass: &str, device: String, kbps: Arc<AtomicU32>) -> R<Api> {
+        let base = base.trim().trim_end_matches('/'); let mut api = Api::new(Server::default(), device, kbps);
+        let tries: Vec<String> = if base.contains("://") { vec![base.into()] } else if at_home(base) { vec![format!("https://{base}"), format!("http://{base}")] } else { vec![format!("https://{base}")] };
+        let mut last = Err(String::new());
+        for t in tries { last = api.probe(&t).map(|k| (t, k)); if last.is_ok() { break } }
+        let (base, kind) = last?; api.server = Server { kind, base, user: user.into(), ..Default::default() };
+        if api.jf() { jellyfin::sign_in(&mut api, pass)? } else {
+            api.server.salt = random_hex(12); api.server.token = Md5::digest(format!("{pass}{}", api.server.salt).as_bytes()).iter().map(|b| format!("{b:02x}")).collect(); api.get("ping", "")?;
+        }
+        Ok(api)
+    }
+    fn probe(&self, base: &str) -> R<Kind> {
+        let json = |u: String| -> R<Value> { let b = self.agent.get(&u).call().map_err(friendly)?.body_mut().with_config().limit(1 << 20).read_to_vec().map_err(friendly)?; Ok(serde_json::from_slice(&b).unwrap_or_default()) };
+        let j = json(format!("{base}/System/Info/Public")); if j.as_ref().is_ok_and(|v| v["Version"].is_string() && v["Id"].is_string()) { return Ok(Kind::Jellyfin) }
+        let v = json(format!("{base}/rest/ping?v=1.16.1&c=Nyckel&f=json"))?; if v["subsonic-response"].is_object() { return Ok(Kind::Subsonic) }
+        Err("That address answered, but not like a music server.".into())
+    }
+
+    // ---- transport ---------------------------------------------------------------------------------
+    pub fn url(&self, method: &str, args: &str) -> String { format!("{}/rest/{method}?{}{args}", self.server.base, self.auth()) }
+    fn auth(&self) -> String { format!("u={}&t={}&s={}&v=1.16.1&c=Nyckel&f=json", enc(&self.server.user), self.server.token, self.server.salt) }
+    /// Credentials only ever travel to the server they belong to.
+    pub fn send(&self, method: &str, url: &str, head: &[(&str, &str)], body: Option<String>) -> R<ureq::http::Response<ureq::Body>> {
+        let mut r = ureq::http::Request::builder().method(method).uri(url); for (k, v) in head { r = r.header(*k, *v) }
+        if self.jf() && url.starts_with(&self.server.base) { r = r.header("Authorization", jellyfin::identity(self)) }
+        let bad = |_| "That address isn't valid.".to_string();
+        match body { Some(b) => self.agent.run(r.body(b).map_err(bad)?), None => self.agent.run(r.body(()).map_err(bad)?) }.map_err(friendly)
+    }
+    pub fn open(&self, url: &str) -> R<ureq::http::Response<ureq::Body>> { self.send("GET", url, &[], None) }
+    fn read(&self, r: R<ureq::http::Response<ureq::Body>>) -> R<Value> {
+        let body = r?.body_mut().with_config().limit(256 << 20).read_to_vec().map_err(friendly)?; let v: Value = serde_json::from_slice(&body).map_err(|_| "That address answered, but not like a Subsonic server.".to_string())?;
+        let v = &v["subsonic-response"]; if v["status"] == "ok" { return Ok(v.clone()) }
+        Err(match v["error"]["code"].as_i64() { Some(40) => WRONG.into(), Some(50) => "Your account on this server isn't allowed to do that.".into(), _ => v["error"]["message"].as_str().unwrap_or("The server returned an error.").to_owned() })
+    }
+    fn get(&self, method: &str, args: &str) -> R<Value> { self.read(self.open(&self.url(method, args))) }
+    /// For calls that can carry thousands of ids, which don't fit in an address.
+    fn post(&self, method: &str, args: &str) -> R<Value> { self.read(self.send("POST", &format!("{}/rest/{method}", self.server.base), &[("Content-Type", "application/x-www-form-urlencoded")], Some(format!("{}{args}", self.auth())))) }
+
+    // ---- library -------------------------------------------------------------------------------------
+    pub fn all_albums(&self) -> R<Vec<Arc<Album>>> {
+        if self.jf() { return jellyfin::all_albums(self) } let mut out = vec![];
+        loop { let v = self.get("getAlbumList2", &format!("&type=alphabeticalByName&size=500&offset={}", out.len()))?; let page: Vec<_> = list(&v["albumList2"], "album").map(album).collect(); let k = page.len(); out.extend(page); if k < 500 { return Ok(out) } }
+    }
+    pub fn album_ids(&self, kind: &str, size: u32) -> R<Vec<String>> { if self.jf() { return jellyfin::album_ids(self, kind, size) } Ok(list(&self.get("getAlbumList2", &format!("&type={kind}&size={size}"))?["albumList2"], "album").map(|v| s(v, "id")).collect()) }
+    pub fn album_songs(&self, id: &str) -> R<Vec<Arc<Song>>> { if self.jf() { return jellyfin::album_songs(self, id) } Ok(list(&self.get("getAlbum", &format!("&id={}", enc(id)))?["album"], "song").map(song).collect()) }
+    /// `None` means the artists should be read off the albums, which is all Jellyfin needs.
+    pub fn artists(&self) -> R<Option<Vec<Artist>>> { if self.jf() { return Ok(None) } Ok(Some(list(&self.get("getArtists", "")?["artists"], "index").flat_map(|i| list(i, "artist").map(artist)).filter(|a| a.albums > 0).collect())) }
+    pub fn genres(&self) -> R<Option<Vec<Genre>>> { if self.jf() { return Ok(None) } Ok(Some(list(&self.get("getGenres", "")?["genres"], "genre").map(|v| Genre { name: s(v, "value"), albums: n(v, "albumCount"), songs: n(v, "songCount") }).filter(|g| !g.name.is_empty() && g.songs > 0).collect())) }
+    pub fn genre_songs(&self, name: &str, k: u32) -> R<Vec<Arc<Song>>> { if self.jf() { return jellyfin::genre_songs(self, name, k) } Ok(list(&self.get("getSongsByGenre", &format!("&genre={}&count={k}", enc(name)))?["songsByGenre"], "song").map(song).collect()) }
+    pub fn starred(&self) -> R<Vec<Arc<Song>>> { if self.jf() { return jellyfin::starred(self) } Ok(list(&self.get("getStarred2", "")?["starred2"], "song").map(song).collect()) }
+    pub fn random(&self, k: u32) -> R<Vec<Arc<Song>>> { if self.jf() { return jellyfin::random(self, k) } Ok(list(&self.get("getRandomSongs", &format!("&size={k}"))?["randomSongs"], "song").map(song).collect()) }
+    pub fn songs(&self, offset: usize, k: usize) -> R<Vec<Arc<Song>>> { if self.jf() { return jellyfin::songs(self, offset, k) } Ok(list(&self.get("search3", &format!("&query=&artistCount=0&albumCount=0&songCount={k}&songOffset={offset}"))?["searchResult3"], "song").map(song).collect()) }
+    pub fn search(&self, q: &str) -> R<Found> {
+        if self.jf() { return jellyfin::search(self, q) } let v = self.get("search3", &format!("&query={}&artistCount=3&albumCount=4&songCount=6", enc(q)))?; let v = &v["searchResult3"];
+        Ok(Found { artists: list(v, "artist").map(artist).collect(), albums: list(v, "album").map(album).collect(), songs: list(v, "song").map(song).collect() })
+    }
+    /// Songs that go well with this one. Servers without a recommender fall back to the same genre.
+    pub fn similar(&self, x: &Song) -> R<Vec<Arc<Song>>> {
+        let mut v = if self.jf() { jellyfin::similar(self, &x.id)? } else { self.get("getSimilarSongs", &format!("&id={}&count=50", enc(&x.id))).map(|v| list(&v["similarSongs"], "song").map(song).collect()).unwrap_or_default() };
+        v.retain(|y| y.id != x.id); if v.len() < 5 && !x.genre.is_empty() { v = self.genre_songs(&x.genre, 200)?; v.retain(|y| y.id != x.id); if v.len() > 50 { let step = v.len() / 50; v = v.into_iter().step_by(step.max(1)).take(50).collect() } }
+        if v.len() < 5 { v = self.random(50)?; v.retain(|y| y.id != x.id) } v.insert(0, Arc::new(x.clone())); Ok(v)
+    }
+    pub fn star(&self, what: What, id: &str, on: bool) -> R<()> { if self.jf() { return jellyfin::star(self, id, on) } let k = match what { What::Song => "id", What::Album => "albumId" }; self.get(if on { "star" } else { "unstar" }, &format!("&{k}={}", enc(id))).map(drop) }
+    pub fn rate(&self, id: &str, stars: u8) -> R<()> { self.get("setRating", &format!("&id={}&rating={stars}", enc(id))).map(drop) }
+
+    // ---- playlists -------------------------------------------------------------------------------------
+    pub fn playlists(&self) -> R<Vec<Playlist>> { if self.jf() { return jellyfin::playlists(self) } Ok(list(&self.get("getPlaylists", "")?["playlists"], "playlist").map(|v| Playlist { id: s(v, "id"), name: s(v, "name"), songs: n(v, "songCount"), locked: v["readonly"] == true || v["owner"].as_str().is_some_and(|o| !o.eq_ignore_ascii_case(&self.server.user)) }).collect()) }
+    pub fn playlist_songs(&self, id: &str) -> R<Vec<Arc<Song>>> { if self.jf() { return jellyfin::playlist_songs(self, id) } Ok(list(&self.get("getPlaylist", &format!("&id={}", enc(id)))?["playlist"], "entry").map(song).collect()) }
+    pub fn new_playlist(&self, name: &str, ids: &[String]) -> R<()> { if self.jf() { return jellyfin::new_playlist(self, name, ids) } self.post("createPlaylist", &format!("&name={}{}", enc(name), many("songId", ids))).map(drop) }
+    pub fn rename_playlist(&self, id: &str, name: &str) -> R<()> { if self.jf() { return jellyfin::rename_playlist(self, id, name) } self.post("updatePlaylist", &format!("&playlistId={}&name={}", enc(id), enc(name))).map(drop) }
+    pub fn delete_playlist(&self, id: &str) -> R<()> { if self.jf() { return jellyfin::delete_playlist(self, id) } self.get("deletePlaylist", &format!("&id={}", enc(id))).map(drop) }
+    pub fn add_to_playlist(&self, id: &str, ids: &[String]) -> R<()> { if self.jf() { return jellyfin::add_to_playlist(self, id, ids) } self.post("updatePlaylist", &format!("&playlistId={}{}", enc(id), many("songIdToAdd", ids))).map(drop) }
+    pub fn drop_from_playlist(&self, id: &str, at: usize, x: &Song) -> R<()> { if self.jf() { return jellyfin::drop_from_playlist(self, id, x) } self.post("updatePlaylist", &format!("&playlistId={}&songIndexToRemove={at}", enc(id))).map(drop) }
+    /// `after` is the whole playlist in its new order, `to` where the moved song ended up.
+    pub fn move_in_playlist(&self, id: &str, after: &[Arc<Song>], to: usize) -> R<()> { if self.jf() { return jellyfin::move_in_playlist(self, id, &after[to], to) } let ids: Vec<String> = after.iter().map(|s| s.id.clone()).collect(); self.post("createPlaylist", &format!("&playlistId={}{}", enc(id), many("songId", &ids))).map(drop) }
+
+    // ---- radio (Subsonic servers only) -------------------------------------------------------------------
+    pub fn stations(&self) -> R<Vec<Station>> { if self.jf() { return Ok(vec![]) } Ok(list(&self.get("getInternetRadioStations", "")?["internetRadioStations"], "internetRadioStation").map(|v| Station { id: s(v, "id"), name: s(v, "name"), url: s(v, "streamUrl") }).collect()) }
+    pub fn save_station(&self, x: &Station) -> R<()> { let a = format!("&streamUrl={}&name={}", enc(&x.url), enc(&x.name)); if x.id.is_empty() { self.get("createInternetRadioStation", &a) } else { self.get("updateInternetRadioStation", &format!("&id={}{a}", enc(&x.id))) }.map(drop) }
+    pub fn delete_station(&self, id: &str) -> R<()> { self.get("deleteInternetRadioStation", &format!("&id={}", enc(id))).map(drop) }
+
+    // ---- playing --------------------------------------------------------------------------------------------
+    pub fn playing(&self, id: &str) -> R<()> { if self.jf() { return jellyfin::report(self, "", id, 0.0, false) } self.get("scrobble", &format!("&id={}&submission=false", enc(id))).map(drop) }
+    pub fn played(&self, id: &str) -> R<()> { if self.jf() { return Ok(()) } self.get("scrobble", &format!("&id={}&submission=true", enc(id))).map(drop) }
+    pub fn progress(&self, id: &str, at: f32, paused: bool) -> R<()> { if self.jf() { return jellyfin::report(self, "/Progress", id, at, paused) } Ok(()) }
+    /// Jellyfin counts a play from where it stopped; Subsonic was told halfway through.
+    pub fn stopped(&self, id: &str, at: f32) -> R<()> { if self.jf() { return jellyfin::report(self, "/Stopped", id, at, true) } Ok(()) }
+    pub fn lyrics(&self, id: &str) -> R<Lyrics> { if self.jf() { jellyfin::lyrics(self, id) } else { Ok(lyrics::subsonic(&self.get("getLyricsBySongId", &format!("&id={}&enhanced=true", enc(id)))?["lyricsList"])) } }
+    /// Asks lrclib.net, a free public lyrics library, for the best timed lyrics it has. Only used when
+    /// switched on, because it tells that site what is playing. Answers are kept on disk.
+    pub fn lyrics_online(&self, x: &Song) -> Lyrics {
+        let file = store::cache_dir().join("lyrics").join(format!("{}.json", Md5::digest(format!("{}|{}|{}", x.artist, x.title, x.secs.round()).as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        if let Some(v) = store::read(&file) { return lyrics::lrclib(&v) }
+        let ask = |path: &str, more: String| -> R<Value> { let u = format!("https://lrclib.net/api/{path}?artist_name={}&track_name={}{more}", enc(&x.artist), enc(&x.title)); serde_json::from_slice(&self.open(&u)?.body_mut().with_config().limit(8 << 20).read_to_vec().map_err(friendly)?).map_err(|e| e.to_string()) };
+        let near = |v: &Value| (v["duration"].as_f64().unwrap_or(-99.0) as f32 - x.secs).abs() <= 2.5; let mut best = ask("get", format!("&album_name={}&duration={}", enc(&x.album), x.secs.round() as u32)).ok();
+        // Another entry for the same recording may have word times where the first has none.
+        if best.as_ref().is_none_or(|v| v["hasWordSync"] != true) && let Ok(Value::Array(all)) = ask("search", String::new()) { let pick = |f: &dyn Fn(&Value) -> bool| all.iter().find(|v| near(v) && f(v)).cloned(); if let Some(v) = pick(&|v| v["hasWordSync"] == true) { best = Some(v) } else if best.is_none() { best = pick(&|v| v["syncedLyrics"].is_string()).or_else(|| pick(&|v| v["plainLyrics"].is_string())) } }
+        let Some(v) = best else { return Lyrics::default() }; store::write(&file, &v); lyrics::lrclib(&v)
+    }
+    pub fn cover(&self, id: &str, size: u32) -> R<Vec<u8>> { let u = if self.jf() { jellyfin::cover(self, id, size) } else { self.url("getCoverArt", &format!("&id={}&size={size}", enc(id))) }; self.open(&u)?.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(friendly) }
+    /// Where a song streams from, and the bit rate if the server has to convert it. `mp3` forces that.
+    pub fn stream(&self, x: &Song, mp3: bool) -> (String, Option<u32>) {
+        let want = self.kbps.load(Relaxed); let rate = if mp3 || want > 0 || !native(&x.suffix) { Some(if want > 0 { want } else { 320 }) } else { None };
+        (if self.jf() { jellyfin::stream(self, &x.id, rate) } else { self.url("stream", &format!("&id={}{}", enc(&x.id), rate.map_or("&format=raw".into(), |r| format!("&format=mp3&maxBitRate={r}")))) }, rate)
+    }
+    /// Saves the original file and says where it went.
+    pub fn download(&self, x: &Song, dir: &std::path::Path) -> R<PathBuf> {
+        let u = if self.jf() { format!("{}/Items/{}/Download", self.server.base, enc(&x.id)) } else { self.url("download", &format!("&id={}", enc(&x.id))) }; let tidy = |t: &str| { let t: String = t.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect(); let t = t.trim().trim_start_matches('.').to_owned(); if t.is_empty() { "Unknown".into() } else { t } };
+        let dir = dir.join(tidy(&x.artist)).join(tidy(&x.album)); let to = dir.join(format!("{:02} {}.{}", x.track, tidy(&x.title), if x.suffix.is_empty() { "mp3" } else { &x.suffix })); if to.exists() { return Ok(to) }
+        let disk = |e: std::io::Error| format!("Couldn't save the file: {e}"); std::fs::create_dir_all(&dir).map_err(disk)?; let part = to.with_extension("part"); let mut r = self.open(&u)?;
+        if r.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|k| k.contains("json") || k.contains("xml")) { return Err("The server doesn't allow downloads.".into()) }
+        let mut go = || -> std::io::Result<()> { let mut f = std::fs::File::create(&part)?; std::io::copy(&mut r.body_mut().as_reader(), &mut f)?; f.flush()?; std::fs::rename(&part, &to) }; if let Err(e) = go() { let _ = std::fs::remove_file(&part); return Err(disk(e)) } Ok(to)
+    }
+}
+fn many(k: &str, ids: &[String]) -> String { ids.iter().map(|i| format!("&{k}={}", enc(i))).collect() }
+
+
+pub fn friendly(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::StatusCode(401) => "Your sign-in has expired. Sign out in settings, then sign in again.".into(),
+        ureq::Error::StatusCode(403) => "Your account on this server isn't allowed to do that.".into(),
+        ureq::Error::StatusCode(404) => "Nothing found at that address.".into(),
+        ureq::Error::StatusCode(429) => "Too many tries. Wait half a minute, then try again.".into(),
+        ureq::Error::StatusCode(c) => format!("The server answered with error {c}."),
+        ureq::Error::HostNotFound => "Couldn't find that server. Check the address.".into(),
+        ureq::Error::Timeout(_) => "The server took too long to answer.".into(),
+        ureq::Error::Io(_) | ureq::Error::ConnectionFailed => "Couldn't connect. Is the server running?".into(),
+        e => format!("Connection problem: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn plain_http_only_at_home() { for h in ["localhost:4533", "192.168.1.4", "10.0.0.2:80/music", "nas", "music.local", "172.20.1.1", "100.101.1.2"] { assert!(at_home(h), "{h}") } for h in ["music.example.com", "8.8.8.8", "172.32.0.1", "192.169.1.1", "local.example.org:4533"] { assert!(!at_home(h), "{h}") } }
+    #[test]
+    fn songs_survive_saving() { let s = Song { id: "a".into(), title: "T".into(), secs: 12.5, rating: 4, starred: true, gain: -6.5, album_gain: -7.0, genre: "Jazz".into(), track: 3, live: "http://x".into(), ..Default::default() }; assert_eq!(*Song::from_json(&s.to_json()), s); }
+}

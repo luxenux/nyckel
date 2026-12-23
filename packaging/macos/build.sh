@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Makes Nyckel.app for both kinds of Mac and puts it in a disk image.   usage: build.sh OUT_DIR
+set -euo pipefail
+cd "$(dirname "$0")/../.."; mkdir -p "$1"; out=$(cd "$1" && pwd); export MACOSX_DEPLOYMENT_TARGET=11.0
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+for t in aarch64-apple-darwin x86_64-apple-darwin; do rustup target add $t; cargo build --release --locked --target $t; done
+python3 packaging/licenses.py target/THIRD-PARTY.txt
+work=$(mktemp -d); app=$work/disk/Nyckel.app/Contents; mkdir -p "$app/MacOS" "$app/Resources"
+lipo -create -output "$app/MacOS/nyckel" target/{aarch64,x86_64}-apple-darwin/release/nyckel
+cp packaging/macos/nyckel.icns LICENSE target/THIRD-PARTY.txt "$app/Resources/"; sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist > "$app/Info.plist"; plutil -lint "$app/Info.plist"
+# Signed without an Apple developer account. Macs with Apple chips refuse to run a program with no signature at all.
+codesign --force --sign - --identifier io.github.luxenux.nyckel "$work/disk/Nyckel.app"; codesign --verify --strict --verbose "$work/disk/Nyckel.app"
+ln -s /Applications "$work/disk/Applications"
+for i in 1 2 3; do hdiutil create -volname Nyckel -srcfolder "$work/disk" -fs HFS+ -format UDZO -ov "$out/Nyckel.dmg" && break; sleep 4; done
+ls -l "$out/Nyckel.dmg"

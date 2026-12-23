@@ -1,0 +1,37 @@
+# .deb, .rpm and Arch packages, made by packaging/linux/package.sh with nfpm (https://nfpm.goreleaser.com).
+name: nyckel
+arch: ${NFPM_ARCH}
+version: ${VERSION}
+release: "1"
+section: sound
+maintainer: luxenux <248768298+luxenux@users.noreply.github.com>
+homepage: https://github.com/luxenux/nyckel
+license: GPL-3.0-or-later
+description: |
+  Play the music on your own server
+  A fluid, native music player for Navidrome, Jellyfin and other Subsonic
+  servers, with word-by-word lyrics, gapless playback and an equalizer.
+contents:
+  - { src: target/release/nyckel, dst: /usr/bin/nyckel, file_info: { mode: 0755 } }
+  - { src: packaging/linux/nyckel.desktop, dst: /usr/share/applications/nyckel.desktop }
+  - { src: packaging/linux/nyckel.metainfo.xml, dst: /usr/share/metainfo/nyckel.metainfo.xml }
+  - { src: assets/icons/nyckel.svg, dst: /usr/share/icons/hicolor/scalable/apps/nyckel.svg }
+  - { src: assets/icons/16.png, dst: /usr/share/icons/hicolor/16x16/apps/nyckel.png }
+  - { src: assets/icons/24.png, dst: /usr/share/icons/hicolor/24x24/apps/nyckel.png }
+  - { src: assets/icons/32.png, dst: /usr/share/icons/hicolor/32x32/apps/nyckel.png }
+  - { src: assets/icons/48.png, dst: /usr/share/icons/hicolor/48x48/apps/nyckel.png }
+  - { src: assets/icons/64.png, dst: /usr/share/icons/hicolor/64x64/apps/nyckel.png }
+  - { src: assets/icons/128.png, dst: /usr/share/icons/hicolor/128x128/apps/nyckel.png }
+  - { src: assets/icons/256.png, dst: /usr/share/icons/hicolor/256x256/apps/nyckel.png }
+  - { src: assets/icons/512.png, dst: /usr/share/icons/hicolor/512x512/apps/nyckel.png }
+  - { src: LICENSE, dst: /usr/share/licenses/nyckel/LICENSE }
+  - { src: target/THIRD-PARTY.txt, dst: /usr/share/licenses/nyckel/THIRD-PARTY.txt }
+# The window system and graphics libraries are looked up while the app runs, so no tool can find them by itself.
+overrides:
+  deb:
+    depends: [libc6 (>= 2.35), libgcc-s1, libasound2t64 | libasound2, libegl1, libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, ca-certificates]
+  # File names instead of package names, because Fedora and openSUSE call the packages different things.
+  rpm:
+    depends: [libasound.so.2()(64bit), libEGL.so.1()(64bit), libGL.so.1()(64bit), libxkbcommon.so.0()(64bit), libxkbcommon-x11.so.0()(64bit), libwayland-client.so.0()(64bit), libwayland-egl.so.1()(64bit), libX11.so.6()(64bit), libX11-xcb.so.1()(64bit), libXcursor.so.1()(64bit), libXi.so.6()(64bit), ca-certificates]
+  archlinux:
+    depends: [glibc, gcc-libs, alsa-lib, libglvnd, libxkbcommon, libxkbcommon-x11, wayland, libx11, libxcursor, libxi, ca-certificates]
