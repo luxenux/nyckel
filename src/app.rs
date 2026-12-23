@@ -250,11 +250,13 @@ impl App {
     /// Fetches the current song's lyrics: the server's own first, then lrclib.net if that is switched on
     /// and it has better timing.
     pub fn look_up(&mut self) {
-        let Some(s) = self.song().filter(|s| s.live.is_empty()) else { return }; if self.lyrics.as_ref().is_some_and(|l| l.0 == s.id) { return } let web = self.cfg.online; self.sing_free = None; self.sing_y = Scroll::default();
-        self.net.go(move |a| { let mut l = a.lyrics(&s.id).unwrap_or_default(); if web && !l.rich() { let o = a.lyrics_online(&s); if o.rich() || o.synced && !l.synced || l.lines.is_empty() { l = o } } Msg::Lyrics(s.id.clone(), l) })
+        let Some(s) = self.song().filter(|s| s.live.is_empty()) else { return }; if self.lyrics.as_ref().is_some_and(|l| l.0 == s.id) { return } let web = self.cfg.online; let each = self.cfg.each; self.sing_free = None; self.sing_y = Scroll::default();
+        self.net.go(move |a| { let mut l = a.lyrics(&s.id).unwrap_or_default(); if web && !l.rich() { let o = a.lyrics_online(&s); if o.rich() || o.synced && !l.synced || l.lines.is_empty() { l = o } } Msg::Lyrics(s.id.clone(), if each { l.guess() } else { l }) })
     }
     /// Switches the public lyrics library on or off, and looks the current song up again.
     pub fn go_online(&mut self, on: bool) { self.cfg.online = on; self.cfg.save(); self.lyrics = None; self.look_up() }
+    /// Switches between lighting up words and whole lines where only the lines are timed.
+    pub fn go_each(&mut self, on: bool) { self.cfg.each = on; self.cfg.save(); self.lyrics = None; self.look_up() }
     fn next_index(&self, by_hand: bool) -> Option<usize> { if self.repeat == Repeat::One && !by_hand { return Some(self.qi) } if self.qi + 1 < self.queue.len() { Some(self.qi + 1) } else if self.repeat != Repeat::Off && !self.queue.is_empty() { Some(0) } else { None } }
     pub fn next(&mut self) { if let Some(i) = self.next_index(true) { self.start(i) } }
     pub fn prev(&mut self) { if self.queue.is_empty() { return } if self.at() > 4.0 && !self.live() || self.qi == 0 { self.seek(0.0) } else { self.start(self.qi - 1) } }

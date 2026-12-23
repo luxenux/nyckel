@@ -1,8 +1,8 @@
 Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers.
 
-**New in 0.3.0:** Nyckel updates itself. It asks GitHub for a new version when it starts, installs it in the background and is up to date the next time you open it. You can turn that off in Settings.
+**New in 0.3.1:** Lyrics light up word by word in every song with timed lyrics. When only whole lines are timed, Nyckel estimates when each word is sung. You can turn that off in Settings, under Lyrics.
 
-If you have 0.2.0 or 0.2.1, download this version yourself once. From here on, updates come by themselves.
+Version 0.3.0 updates itself to this one. If you have 0.2.0 or 0.2.1, download this version yourself once.
 
 **Which file do I need?**
 

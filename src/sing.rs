@@ -42,7 +42,7 @@ impl App {
             let past = at.is_some_and(|a| i < a) && !on.contains(&i); let rest = if !l.synced { 0.94 } else if past { 0.40 } else { mix(0.62, 0.42, (far as f32 / 6.0).min(1.0)) }; let rest = mix(rest, 0.86, hot * (1.0 - lit)); let grow = if calm || !l.synced { 1.0 } else { mix(0.955, 1.0, *lit) }; let pin = pos2(if right { b.right() } else { b.left() }, b.center().y); let mut y = top;
             for (k, g) in gs.iter().enumerate() {
                 if k > 0 { if g.text().is_empty() { continue } y += size * 0.10 } let part = match k { 0 => Some(x), 1 => x.back.as_deref(), _ => None }; let q = pos2(if right { b.right() - g.size().x } else { b.left() }, y); let base = if k == 0 { rest } else { rest * mix(0.80, 1.0, *lit * (k > 1) as u8 as f32) };
-                let whole = match part { Some(w) if !w.words.is_empty() => None, _ => Some(mix(base, if k == 0 { 1.0 } else { 0.86 }, *lit)) }; self.ink(&mask, g, q, &Pen { size: if k == 0 { size } else { small }, t, lit: *lit, base, whole, line: part, grow, pin, calm, fade: &edge }); y += g.size().y;
+                let whole = match part { Some(w) if !w.words.is_empty() => None, _ => Some(mix(base, if k == 0 { 1.0 } else { 0.86 }, *lit)) }; self.ink(&mask, g, q, &Pen { size: if k == 0 { size } else { small }, t, lit: *lit, base, whole, line: part, grow, pin, calm, loose: l.guessed, fade: &edge }); y += g.size().y;
             }
         }
         gl::relief(&ground, &th, clip, th.text, clip.center() + th.lamp * 5000.0, size * 0.115);
@@ -73,10 +73,10 @@ impl App {
                 if whole.is_some() { level = pen.lit * 0.72 } else if let Some(s) = of.get(n).filter(|w| **w != usize::MAX).and_then(|w| spans.iter().find(|s| s.0 == *w)) {
                     let w = &words[s.0]; let long = w.end - w.at; let rise = smooth(w.at - 0.05, w.at + 0.16, pen.t); let fall = smooth(w.end, w.end + 0.6, pen.t); let hot = rise * (1.0 - fall);
                     // The ink runs through the word in the time it is sung, with a soft edge.
-                    let soft = pen.size * 0.55; let run = if pen.calm { (pen.t >= w.at) as u8 as f32 } else { ((pen.t - w.at) / long).clamp(0.0, 1.0) }; let back = row.glyphs[s.3..=s.4].iter().any(|g| turns(g.chr)); let far = run * (s.2 - s.1 + soft * 2.0); wet = Some(if back { (s.2 + soft - far, soft, -1.0) } else { (s.1 - soft + far, soft, 1.0) }); level = pen.lit * mix(mix(-0.30, 1.0, rise), 0.62, fall);
-                    if !pen.calm { move_by.y = -pen.size * 0.030 * hot; scale = 1.0 + 0.022 * hot; about = pos2((s.1 + s.2) * 0.5, gl.pos.y);
+                    let soft = pen.size * if pen.loose { 0.95 } else { 0.55 }; let run = if pen.calm { (pen.t >= w.at) as u8 as f32 } else { ((pen.t - w.at) / long).clamp(0.0, 1.0) }; let back = row.glyphs[s.3..=s.4].iter().any(|g| turns(g.chr)); let far = run * (s.2 - s.1 + soft * 2.0); wet = Some(if back { (s.2 + soft - far, soft, -1.0) } else { (s.1 - soft + far, soft, 1.0) }); level = pen.lit * mix(mix(-0.30, 1.0, rise), 0.62, fall);
+                    if !pen.calm { move_by.y = -pen.size * 0.045 * hot; scale = 1.0 + 0.040 * hot; about = pos2((s.1 + s.2) * 0.5, gl.pos.y);
                         // A held note travels through the word: each letter swells as it passes.
-                        let held = smooth(0.85, 2.2, long) * pen.lit; let n_in = row.glyphs[s.3..=s.4].iter().filter(|g| !g.uv_rect.is_nothing()).count() as f32; let nth = (if back { s.2 - mid } else { mid - s.1 } / (s.2 - s.1).max(1.0) * n_in - 0.5).max(0.0); if held > 0.0 && n_in < 15.0 { let u = ((pen.t - w.at) / long * (n_in + 1.5) - nth - 0.6) / 1.5; let bump = (-u * u).exp() * held * hot; move_by.y -= pen.size * 0.060 * bump; move_by.x += (mid - about.x) * 0.045 * hot * held; scale += 0.075 * bump; about = pos2(mid, gl.pos.y); level += 0.35 * bump } }
+                        let held = smooth(0.85, 2.2, long) * pen.lit; let n_in = row.glyphs[s.3..=s.4].iter().filter(|g| !g.uv_rect.is_nothing()).count() as f32; let nth = (if back { s.2 - mid } else { mid - s.1 } / (s.2 - s.1).max(1.0) * n_in - 0.5).max(0.0); if held > 0.0 && n_in < 15.0 { let u = ((pen.t - w.at) / long * (n_in + 1.5) - nth - 0.6) / 1.5; let bump = (-u * u).exp() * held * hot; move_by.y -= pen.size * 0.080 * bump; move_by.x += (mid - about.x) * 0.045 * hot * held; scale += 0.130 * bump; about = pos2(mid, gl.pos.y); level += 0.35 * bump } }
                 }
                 let ink = |x: f32| whole.unwrap_or_else(|| { let dry = pen.base.max(0.5); mix(pen.base, wet.map_or(dry, |(edge, soft, way)| mix(dry, 1.0, smooth(-soft, soft, (edge - x) * way))), pen.lit) }); let c = |x: f32| (x.clamp(0.0, 1.0) * fade * 255.0).round() as u8;
                 for v in &mut verts[v0..v0 + 4] { v.color = Color32::from_rgba_premultiplied(c(1.0), c(0.5 + 0.5 * level.clamp(-1.0, 1.0)), c(ink(v.pos.x)), c(1.0)); let q = about + (v.pos - about) * scale + move_by + o; v.pos = (pen.pin + (q - pen.pin) * pen.grow + slip) - o; }
@@ -120,5 +120,6 @@ fn turn(g: Arc<Galley>) -> Arc<Galley> {
     }
     Arc::new(g)
 }
-/// How a block of text stands at this moment. `whole` is the ink of text without word times.
-struct Pen<'a> { size: f32, t: f32, lit: f32, base: f32, whole: Option<f32>, line: Option<&'a Line>, grow: f32, pin: Pos2, calm: bool, fade: &'a dyn Fn(f32) -> f32 }
+/// How a block of text stands at this moment. `whole` is the ink of text without word times. `loose` words
+/// have estimated times, and a softer edge that hides small errors.
+struct Pen<'a> { size: f32, t: f32, lit: f32, base: f32, whole: Option<f32>, line: Option<&'a Line>, grow: f32, pin: Pos2, calm: bool, loose: bool, fade: &'a dyn Fn(f32) -> f32 }

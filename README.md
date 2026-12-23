@@ -70,7 +70,7 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 - Even loudness by song or by album, using ReplayGain
 
 **Lyrics**
-- Light up word by word when your files or server have the timing
+- Light up word by word in every song with timed lyrics. Exact word times are used when there are any, and estimated from the lines when not
 - Second singers, backing vocals, translations and pronunciation
 - Can look up missing lyrics online if you turn that on
 
