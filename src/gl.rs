@@ -71,8 +71,8 @@ void main(){
   o=(vec4(grain(clamp(f,0.0,1.0),px),1.0)*r+c*(1.0-r))*alpha; }"#;
 
 struct Target { tex: glow::Texture, fbo: glow::Framebuffer, w: i32, h: i32 }
-struct Gpu { vao: glow::VertexArray, field: glow::Program, show: glow::Program, soft: glow::Program, bg: Target, screen: [u32; 2], relief: Option<Relief>, masking: bool }
-/// Only exists while lettering is on screen: during onboarding, and with timed lyrics.
+struct Gpu { vao: glow::VertexArray, field: glow::Program, show: glow::Program, soft: glow::Program, bg: Target, screen: [u32; 2], relief: Option<Relief>, masking: bool, off: Option<glow::Framebuffer> }
+/// Only exists while lettering is on screen: during onboarding, with timed lyrics, and when looking back on a year.
 struct Relief { blur: glow::Program, relief: glow::Program, mask: Target, half: Target, q: [Target; 2], idle: u16 }
 
 #[derive(Clone, Copy)]
@@ -117,7 +117,7 @@ fn vec4(c: Color32, a: f32) -> [f32; 4] { [c.r() as f32 / 255.0, c.g() as f32 / 
 
 impl Gpu {
     unsafe fn new(gl: &glow::Context, s: [u32; 2]) -> Gpu { unsafe {
-        Gpu { vao: gl.create_vertex_array().expect("vao"), field: program(gl, FIELD), show: program(gl, SHOW), soft: program(gl, SOFT), bg: target(gl, s[0] as i32 / 6, s[1] as i32 / 6, true), screen: s, relief: None, masking: false }
+        Gpu { vao: gl.create_vertex_array().expect("vao"), field: program(gl, FIELD), show: program(gl, SHOW), soft: program(gl, SOFT), bg: target(gl, s[0] as i32 / 6, s[1] as i32 / 6, true), screen: s, relief: None, masking: false, off: None }
     } }
     unsafe fn resize(&mut self, gl: &glow::Context, s: [u32; 2]) { unsafe {
         if s == self.screen { return }
@@ -132,9 +132,9 @@ fn boxed(r: Rect, k: f32, s: [u32; 2]) -> [f32; 4] { [r.center().x * k, s[1] as 
 
 fn call(p: &Painter, f: impl Fn(&glow::Context, &mut Gpu, f32, Option<glow::Framebuffer>) + Send + Sync + 'static) {
     p.add(PaintCallback { rect: p.ctx().viewport_rect(), callback: Arc::new(CallbackFn::new(move |i, pt| {
-        let gl = pt.gl(); let mut g = GPU.lock().unwrap(); let out = pt.intermediate_fbo();
+        let gl = pt.gl(); let mut g = GPU.lock().unwrap();
         unsafe {
-            let g = g.get_or_insert_with(|| Gpu::new(gl, i.screen_size_px)); g.resize(gl, i.screen_size_px);
+            let g = g.get_or_insert_with(|| Gpu::new(gl, i.screen_size_px)); let out = g.off.or(pt.intermediate_fbo()); g.resize(gl, i.screen_size_px);
             gl.active_texture(glow::TEXTURE0);
             f(gl, g, i.pixels_per_point, out);
             // While a mask is being filled, everything egui paints goes there instead of the window.
@@ -218,11 +218,29 @@ pub fn relief(p: &Painter, th: &Theme, r: Rect, ink: Color32, lamp: Pos2, depth:
 }
 fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
 
-/// Reads the finished frame back (bottom row first).
-#[cfg(feature = "capture")]
+/// A finished drawing that hasn't been painted yet, with the textures it needs.
+pub struct Off { pub shapes: Vec<egui::ClippedPrimitive>, pub tex: egui::TexturesDelta, pub size: [u32; 2], pub scale: f32 }
+/// Paints a drawing into a buffer of its own, whatever the size of the window, and hands over the pixels from the top
+/// row down. It takes over the sheet for this, so nothing else can be drawn in the same frame afterwards.
+pub fn off(p: &Painter, o: Off, done: impl Fn(Vec<u8>) + Send + Sync + 'static) {
+    let o = Mutex::new(Some(o));
+    p.add(PaintCallback { rect: p.ctx().viewport_rect(), callback: Arc::new(CallbackFn::new(move |_, pt| {
+        let Some(mut o) = o.lock().unwrap().take() else { return }; let gl = pt.gl(); let [w, h] = o.size; let mut v = vec![0u8; (w * h * 4) as usize];
+        let steer = |to: Option<glow::Framebuffer>| if let Some(g) = GPU.lock().unwrap().as_mut() { g.off = to };
+        unsafe {
+            let t = target(gl, w as i32, h as i32, false); let Ok(mut own) = egui_glow::Painter::new(gl.clone(), "", None, true) else { return free(gl, &t) }; steer(Some(t.fbo)); gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo));
+            own.paint_and_update_textures(o.size, o.scale, &o.shapes, &mut o.tex); own.destroy(); steer(None);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.fbo)); gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1); gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut v)));
+            gl.bind_framebuffer(glow::FRAMEBUFFER, pt.intermediate_fbo()); free(gl, &t);
+        }
+        let row = w as usize * 4; done(v.chunks_exact(row).rev().flatten().copied().collect());
+    })) });
+}
+
 /// Waits for the graphics card, so a frame's full cost can be timed.
 #[cfg(feature = "capture")]
 pub fn finish(p: &Painter) { call(p, |gl, _, _, _| unsafe { gl.finish() }) }
+/// Reads the finished frame back (bottom row first).
 #[cfg(feature = "capture")]
 pub fn grab(p: &Painter, f: impl Fn(Vec<u8>, u32, u32) + Send + Sync + 'static) {
     call(p, move |gl, g, _, out| unsafe {

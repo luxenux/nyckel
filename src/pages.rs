@@ -45,7 +45,7 @@ impl App {
     fn home(&mut self, ui: &mut Ui, v: &View) {
         let items = { let n = self.lib.newest.clone(); self.resolve(&n) }; let recent = self.recently_played();
         let f = (v.r.height() * 0.36).clamp(230.0, 400.0); let small = f * 0.62; let gap = 34.0; let top = 56.0;
-        let picks = self.lib.random.clone(); let list_n = picks.len().min(8); let y2 = top + f + 176.0; let y3 = y2 + if recent.is_empty() { 0.0 } else { 298.0 };
+        let picks = self.lib.random.clone(); let list_n = picks.len().min(8); let invite = self.invited().filter(|_| !recent.is_empty()); let y1 = top + f + 176.0; let y2 = y1 + if invite.is_some() { 142.0 } else { 0.0 }; let y3 = y2 + if recent.is_empty() { 0.0 } else { 298.0 };
         let sy = self.scroll(ui, &Page::Home, v.r, y3 + 60.0 + list_n.div_ceil(2) as f32 * 64.0 + 150.0, v.live); let o = -sy; let th = self.th;
         if !items.is_empty() {
             let last = (items.len() - 1) as f32; let zone = Rect::from_min_max(pos2(v.r.left() - 60.0, top + o - 10.0), pos2(self.win.right(), top + f + o + 10.0));
@@ -76,6 +76,11 @@ impl App {
             let c = pos2(v.r.left() + 34.0, floor + 80.0); if self.big_play(ui, &v.p, Id::unique("reel-play"), c, 68.0, false, v.live) { self.play_page(Page::Album(a.id.clone()), false) }
             let r = text_in(&p, pos2(v.r.left() + 92.0, ty), Align2::LEFT_TOP, &a.name, 54.0, 860.0, th.text, v.r.width() - 100.0); if !v.old { say(ui, Id::unique("page-title"), r, Role::Heading, &a.name) } self.link(ui, &p, pos2(r.left() + 2.0, r.bottom() + 2.0), &a.artist, 18.0, &a.artist_id, v.live, v.r.width() * 0.5);
         } else { text(&v.p, pos2(v.r.left(), 110.0 + o), Align2::LEFT_TOP, "Your library is empty", 56.0, 860.0, th.text); text(&v.p, pos2(v.r.left(), 182.0 + o), Align2::LEFT_TOP, "Add music to the server and run a scan. New albums show up here first.", 17.0, 430.0, th.text2); }
+        if let Some(year) = invite {
+            let e = self.m.enter(v.since, 3); let mut p = v.p.clone(); p.multiply_opacity(e); let r = Rect::from_min_size(pos2(v.r.left() - 6.0, y1 - 8.0 + o + (1.0 - e) * 26.0), vec2(v.r.width() + 12.0, 104.0)); mould(&p, &th, r, 34.0, 0.9, 9.0);
+            let n = text(&p, r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, &year.to_string(), 54.0, 900.0, th.mark); let x = n.right() + 26.0; let head = text(&p, pos2(x, r.center().y - 13.0), Align2::LEFT_CENTER, "Your year in music", 21.0, 760.0, th.text); say(ui, Id::unique("home-year"), head, Role::Heading, &format!("{year}: your year in music")); text(&p, pos2(x, r.center().y + 15.0), Align2::LEFT_CENTER, "What you played most, and for how long.", 15.0, 440.0, th.text2);
+            let c = pos2(r.right() - 40.0, r.center().y); let w = pill_w(&p, "", "Look back", 48.0); if pill_btn(ui, &p, &mut self.m, &th, Id::unique("home-look"), pos2(c.x - 30.0 - w, c.y - 24.0), "", "Look back", true, v.live).0.click { self.look_back(year) } if round_btn(ui, &p, &mut self.m, &th, Id::unique("home-look-x"), "Put away", c, 36.0, ic::X, 15.0, th.text2, 0.0, None, v.live).click { self.cfg.past = year; self.cfg.save(); self.note("You can look back from Settings too") }
+        }
         if !recent.is_empty() {
             text(&v.p, pos2(v.r.left(), y2 + o), Align2::LEFT_TOP, "Recently played", 24.0, 780.0, th.text); say(ui, Id::unique("home-recent"), Rect::from_min_size(pos2(v.r.left(), y2 + o), vec2(200.0, 28.0)), Role::Heading, "Recently played"); let s = 148.0; let n = ((v.r.width() + 24.0) / (s + 24.0)) as usize;
             for (i, a) in recent.iter().take(n).enumerate() { let e = self.m.enter(v.since, i + 4); let r = Rect::from_min_size(pos2(v.r.left() + i as f32 * (s + 24.0), y2 + o + 50.0 + (1.0 - e) * 26.0), Vec2::splat(s)); self.card(ui, v, &Page::Home, "recent", a, r, e) }
@@ -85,7 +90,7 @@ impl App {
             for (i, s) in picks.iter().take(list_n).enumerate() { let r = Rect::from_min_size(pos2(v.r.left() - 10.0 + (i / half) as f32 * (w + 32.0), y3 + o + 48.0 + (i % half) as f32 * 64.0), vec2(w + 10.0, 60.0)); if self.mini_row(ui, v, "pick", i, s, r) { self.play_all(&picks, i, false) } }
         }
     }
-    fn tilt(&mut self, ui: &Ui, id: Id, r: Rect, on: bool) -> Vec2 {
+    pub fn tilt(&mut self, ui: &Ui, id: Id, r: Rect, on: bool) -> Vec2 {
         let t = if on { ui.input(|i| i.pointer.hover_pos()).map_or(Vec2::ZERO, |q| (q - r.center()) / r.size() * TILT) } else { Vec2::ZERO }; let s = Spec { k: 170.0, c: 17.0 }; vec2(self.m.to(id.with("tx"), t.x, s), self.m.to(id.with("ty"), t.y, s))
     }
     pub fn big_play(&mut self, ui: &Ui, p: &Painter, id: Id, c: Pos2, d: f32, on: bool, live: bool) -> bool {

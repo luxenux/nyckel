@@ -9,17 +9,18 @@ pub enum Tone { System, Light, Dark }
 /// Whether loudness is evened out song by song, album by album, or not at all.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Level { Off, Song, Album }
+/// `direct` is where Navidrome itself answers, when a program such as Octo-Fiesta sits in between and that had to be asked.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Server { pub kind: Kind, pub base: String, pub user: String, pub token: String, pub salt: String, pub uid: String }
+pub struct Server { pub kind: Kind, pub base: String, pub user: String, pub token: String, pub salt: String, pub uid: String, pub direct: String }
 impl Server {
     pub fn host(&self) -> &str { self.base.split("://").last().unwrap_or("") }
     /// A short name for this account's own files.
     pub fn key(&self) -> String { use md5::{Digest, Md5}; Md5::digest(format!("{}|{}", self.base, self.user).as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect() }
 }
-/// `listed` keeps an AppImage in the app launcher. `tray` keeps Nyckel running when its window is closed, and `hinted` is whether it has said so. `fresh` looks for new versions; `seen` is the version that ran last. `eq` is what the equalizer is set to; `own` is the last curve made by hand, kept while a ready-made one is on.
+/// `listed` keeps an AppImage in the app launcher. `tray` keeps Nyckel running when its window is closed, and `hinted` is whether it has said so. `fresh` looks for new versions; `seen` is the version that ran last. `diary` notes what was played and when, and `past` is the last year whose invitation to look back was put away. `eq` is what the equalizer is set to; `own` is the last curve made by hand, kept while a ready-made one is on.
 #[derive(Clone)]
-pub struct Config { pub servers: Vec<Server>, pub active: usize, pub device: String, pub tone: Tone, pub reduce: bool, pub volume: f32, pub zoom: f32, pub fade: f32, pub level: Level, pub kbps: u32, pub online: bool, pub gloss: bool, pub nudge: f32, pub eq_on: bool, pub eq: Gains, pub own: Gains, pub listed: bool, pub tray: bool, pub hinted: bool, pub fresh: bool, pub seen: String }
-impl Default for Config { fn default() -> Self { Self { servers: vec![], active: 0, device: random_hex(16), tone: Tone::System, reduce: false, volume: 0.8, zoom: 190.0, fade: 0.0, level: Level::Album, kbps: 0, online: false, gloss: true, nudge: 0.0, eq_on: false, eq: [0.0; N], own: [0.0; N], listed: true, tray: true, hinted: false, fresh: true, seen: crate::update::VERSION.into() } } }
+pub struct Config { pub servers: Vec<Server>, pub active: usize, pub device: String, pub tone: Tone, pub reduce: bool, pub volume: f32, pub zoom: f32, pub fade: f32, pub level: Level, pub kbps: u32, pub online: bool, pub gloss: bool, pub nudge: f32, pub eq_on: bool, pub eq: Gains, pub own: Gains, pub listed: bool, pub tray: bool, pub hinted: bool, pub fresh: bool, pub seen: String, pub diary: bool, pub past: i32 }
+impl Default for Config { fn default() -> Self { Self { servers: vec![], active: 0, device: random_hex(16), tone: Tone::System, reduce: false, volume: 0.8, zoom: 190.0, fade: 0.0, level: Level::Album, kbps: 0, online: false, gloss: true, nudge: 0.0, eq_on: false, eq: [0.0; N], own: [0.0; N], listed: true, tray: true, hinted: false, fresh: true, seen: crate::update::VERSION.into(), diary: true, past: 0 } } }
 
 /// A folder of ours: the one asked for in `ours`, or inside the system's own place for such things. `sys` names that place, `home` is where it normally is.
 fn base(ours: &str, sys: &str, home: &str, name: &str) -> PathBuf {
@@ -55,19 +56,19 @@ fn gains(v: &Value) -> Gains { std::array::from_fn(|i| v[i].as_f64().map_or(0.0,
 impl Config {
     pub fn load() -> Config {
         let d = Config::default(); let Some(v) = read(&config_dir().join("config.json")) else { return d }; let f = |k: &str, or: f32| v[k].as_f64().map_or(or, |x| x as f32);
-        let servers: Vec<Server> = v["servers"].as_array().into_iter().flatten().map(|v| { let s = |k: &str| v[k].as_str().unwrap_or_default().to_owned(); Server { kind: if v["kind"] == "jellyfin" { Kind::Jellyfin } else { Kind::Subsonic }, base: s("base"), user: s("user"), token: s("token"), salt: s("salt"), uid: s("uid") } }).filter(|s| !s.base.is_empty()).collect();
+        let servers: Vec<Server> = v["servers"].as_array().into_iter().flatten().map(|v| { let s = |k: &str| v[k].as_str().unwrap_or_default().to_owned(); Server { kind: if v["kind"] == "jellyfin" { Kind::Jellyfin } else { Kind::Subsonic }, base: s("base"), user: s("user"), token: s("token"), salt: s("salt"), uid: s("uid"), direct: s("direct") } }).filter(|s| !s.base.is_empty()).collect();
         Config {
             active: (v["active"].as_u64().unwrap_or(0) as usize).min(servers.len().saturating_sub(1)), servers, device: v["device"].as_str().filter(|s| s.len() >= 16).map_or(d.device, str::to_owned), tone: match v["tone"].as_str() { Some("light") => Tone::Light, Some("dark") => Tone::Dark, _ => Tone::System }, reduce: v["reduce_motion"] == true,
-            volume: f("volume", d.volume).clamp(0.0, 1.0), zoom: f("zoom", d.zoom).clamp(120.0, 300.0), fade: f("crossfade", 0.0).clamp(0.0, 12.0), level: match v["level"].as_str() { Some("off") => Level::Off, Some("song") => Level::Song, _ => Level::Album }, kbps: v["kbps"].as_u64().unwrap_or(0) as u32, online: v["online_lyrics"] == true, gloss: v["lyrics_translation"] != false, nudge: f("lyrics_offset", 0.0).clamp(-3.0, 3.0), eq_on: v["equalizer"]["on"] == true, eq: gains(&v["equalizer"]["bands"]), own: gains(&v["equalizer"]["own"]), listed: v["app_launcher"] != false, tray: v["close_to_tray"] != false, hinted: v["tray_hint"] == true, fresh: v["updates"] != false, seen: v["version"].as_str().unwrap_or_default().into(),
+            volume: f("volume", d.volume).clamp(0.0, 1.0), zoom: f("zoom", d.zoom).clamp(120.0, 300.0), fade: f("crossfade", 0.0).clamp(0.0, 12.0), level: match v["level"].as_str() { Some("off") => Level::Off, Some("song") => Level::Song, _ => Level::Album }, kbps: v["kbps"].as_u64().unwrap_or(0) as u32, online: v["online_lyrics"] == true, gloss: v["lyrics_translation"] != false, nudge: f("lyrics_offset", 0.0).clamp(-3.0, 3.0), eq_on: v["equalizer"]["on"] == true, eq: gains(&v["equalizer"]["bands"]), own: gains(&v["equalizer"]["own"]), listed: v["app_launcher"] != false, tray: v["close_to_tray"] != false, hinted: v["tray_hint"] == true, fresh: v["updates"] != false, seen: v["version"].as_str().unwrap_or_default().into(), diary: v["listening_notes"] != false, past: v["year_put_away"].as_i64().unwrap_or(0) as i32,
         }
     }
     pub fn save(&self) {
-        let servers: Vec<Value> = self.servers.iter().map(|s| json!({ "kind": if s.kind == Kind::Jellyfin { "jellyfin" } else { "subsonic" }, "base": s.base, "user": s.user, "token": s.token, "salt": s.salt, "uid": s.uid })).collect();
-        write(&config_dir().join("config.json"), &json!({ "servers": servers, "active": self.active, "device": self.device, "tone": match self.tone { Tone::System => "system", Tone::Light => "light", Tone::Dark => "dark" }, "reduce_motion": self.reduce, "volume": self.volume, "zoom": self.zoom, "crossfade": self.fade, "level": match self.level { Level::Off => "off", Level::Song => "song", Level::Album => "album" }, "kbps": self.kbps, "online_lyrics": self.online, "lyrics_translation": self.gloss, "lyrics_offset": self.nudge, "equalizer": { "on": self.eq_on, "bands": self.eq, "own": self.own }, "app_launcher": self.listed, "close_to_tray": self.tray, "tray_hint": self.hinted, "updates": self.fresh, "version": self.seen }));
+        let servers: Vec<Value> = self.servers.iter().map(|s| json!({ "kind": if s.kind == Kind::Jellyfin { "jellyfin" } else { "subsonic" }, "base": s.base, "user": s.user, "token": s.token, "salt": s.salt, "uid": s.uid, "direct": s.direct })).collect();
+        write(&config_dir().join("config.json"), &json!({ "servers": servers, "active": self.active, "device": self.device, "tone": match self.tone { Tone::System => "system", Tone::Light => "light", Tone::Dark => "dark" }, "reduce_motion": self.reduce, "volume": self.volume, "zoom": self.zoom, "crossfade": self.fade, "level": match self.level { Level::Off => "off", Level::Song => "song", Level::Album => "album" }, "kbps": self.kbps, "online_lyrics": self.online, "lyrics_translation": self.gloss, "lyrics_offset": self.nudge, "equalizer": { "on": self.eq_on, "bands": self.eq, "own": self.own }, "app_launcher": self.listed, "close_to_tray": self.tray, "tray_hint": self.hinted, "updates": self.fresh, "version": self.seen, "listening_notes": self.diary, "year_put_away": self.past }));
     }
     pub fn server(&self) -> Option<&Server> { self.servers.get(self.active) }
     /// Adds an account, or refreshes it if it is already known, and makes it the current one.
-    pub fn adopt(&mut self, s: Server) { let i = self.servers.iter().position(|x| x.base == s.base && x.user == s.user); self.active = match i { Some(i) => { self.servers[i] = s; i } None => { self.servers.push(s); self.servers.len() - 1 } }; self.save() }
+    pub fn adopt(&mut self, s: Server) { let i = self.servers.iter().position(|x| x.base == s.base && x.user == s.user); self.active = match i { Some(i) => { let direct = std::mem::take(&mut self.servers[i].direct); self.servers[i] = Server { direct, ..s }; i } None => { self.servers.push(s); self.servers.len() - 1 } }; self.save() }
 }
 
 /// The queue as it was left, so the next launch picks up where this one stopped.

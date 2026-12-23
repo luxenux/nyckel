@@ -6,6 +6,7 @@ mod audio;
 mod capture;
 mod color;
 mod covers;
+mod diary;
 mod eq;
 mod gl;
 mod jellyfin;
@@ -26,6 +27,7 @@ mod tray;
 mod update;
 mod welcome;
 mod widgets;
+mod year;
 
 fn main() -> eframe::Result {
     update::exe();

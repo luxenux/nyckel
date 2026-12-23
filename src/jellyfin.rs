@@ -49,6 +49,12 @@ pub fn album_ids(a: &Api, kind: &str, k: u32) -> R<Vec<String>> {
 pub fn album_songs(a: &Api, id: &str) -> R<Vec<Arc<Song>>> { songs_of(items(a, &format!("parentId={}&includeItemTypes=Audio&{SONG}&sortBy=ParentIndexNumber,IndexNumber,SortName", enc(id)))) }
 /// By `Name`: a song's `SortName` starts with its track number.
 pub fn songs(a: &Api, at: usize, k: usize) -> R<Vec<Arc<Song>>> { songs_of(items(a, &format!("includeItemTypes=Audio&{SONG}&sortBy=Name,Album&startIndex={at}&limit={k}"))) }
+/// Songs this account has played.
+pub fn counts(a: &Api) -> R<Vec<Count>> {
+    collect_counts(|at, k| Ok(list(&items(a, &format!("includeItemTypes=Audio&filters=IsPlayed&enableUserData=true&fields=Genres,MediaSources,DateCreated&sortBy=DatePlayed,SortName&sortOrder=Descending&startIndex={at}&limit={k}"))?, "Items").map(|v| {
+        let (song, by) = (song(v), first(v, "ArtistItems").1); Count { by: if by.is_empty() { song.artist.clone() } else { by }, song, year: n(v, "ProductionYear"), plays: n(&v["UserData"], "PlayCount"), last: s(&v["UserData"], "LastPlayedDate"), added: s(v, "DateCreated") }
+    }).collect()))
+}
 pub fn random(a: &Api, k: u32) -> R<Vec<Arc<Song>>> { songs_of(items(a, &format!("includeItemTypes=Audio&{SONG}&sortBy=Random&limit={k}"))) }
 pub fn starred(a: &Api) -> R<Vec<Arc<Song>>> { songs_of(items(a, &format!("includeItemTypes=Audio&{SONG}&filters=IsFavorite&sortBy=Name,Album"))) }
 fn genre_filter(a: &Api, name: &str) -> String {

@@ -12,7 +12,13 @@ impl Step {
     fn before(self) -> Option<Step> { match self { Step::Server => Some(Step::Hello), Step::User => Some(Step::Server), Step::Pass => Some(Step::User), _ => None } }
 }
 /// How long the old headline takes to sink before the next one rises.
-const SINK: f32 = 0.26;
+pub const SINK: f32 = 0.26;
+/// How wide a figure and the mark between thousands are in a number that counts up, for a size of one.
+pub const DIGIT: f32 = 0.71;
+pub const COMMA: f32 = 0.30;
+/// A headline made of single letters. `even` gives every figure the same width, `wave` lets them rise and fall in
+/// turn, and `sinks` starts them in the colour of the surface and inks them as they are pressed in.
+pub struct Letters<'a> { pub key: Id, pub lines: &'a [&'a str], pub since: f64, pub gone: f32, pub size: f32, pub at: Pos2, pub even: bool, pub wave: bool, pub sinks: bool }
 
 impl App {
     pub fn ask(&mut self, step: Step) { let l = &mut self.login; if l.step == step { return } l.was = Some(l.step); l.step = step; l.at = self.now; l.error = None; l.focus = true }
@@ -29,14 +35,12 @@ impl App {
         if ui.input(|i| i.key_pressed(Key::Escape)) && let Some(s) = self.login.step.before() { if self.login.adding && self.login.step == Step::Server { self.welcome = false; self.login.adding = false; self.ctx.set_fonts(fonts()); return } self.ask(s) }
         let (step, was, at) = (self.login.step, self.login.was, self.login.at); let t = (self.now - at) as f32; let old = was.filter(|_| t < SINK && !calm); let since = at + if was.is_some() && !calm { SINK as f64 } else { 0.0 };
 
-        // The lamp follows the pointer, and every shadow on screen with it.
-        let home = pos2(w.width() * 0.10, -w.height() * 0.35); let q = ui.input(|i| i.pointer.hover_pos()).filter(|_| !calm); let to = q.map_or(home, |q| home + (q - home) * if step == Step::Hello { 0.9 } else { 0.55 }); let s = Spec { k: 70.0, c: 15.0 }; let lamp = pos2(self.m.to(Id::unique("lx"), to.x, s), self.m.to(Id::unique("ly"), to.y, s));
-        let d = (lamp - w.center()) / ((lamp - w.center()).length() + 200.0); self.th.lamp = (d + vec2(-0.45, -0.60)).normalized(); let th = self.th; let x0 = (w.width() * 0.075).max(56.0);
+                let lamp = self.lamp(ui, if step == Step::Hello { 0.9 } else { 0.55 }); let th = self.th; let x0 = (w.width() * 0.075).max(56.0);
 
         // Lettering first: it needs the window to itself.
         let p = self.layer(ui, 1.0); gl::relief_mask(&p, w); let shown = old.unwrap_or(step); let gone = if old.is_some() { smooth(0.0, 1.0, t / SINK) } else { 0.0 }; if old.is_some() { self.m.moving = true }
         let big = shown == Step::Hello; say(ui, Id::unique("ask-title"), Rect::from_min_size(pos2(x0, w.height() * 0.14), vec2(w.width() * 0.6, w.height() * 0.3)), Role::Heading, &shown.lines().join(" ")); let size = if big { (w.width() * 0.212).min(w.height() * 0.50) } else { (w.width() * 0.108).min(w.height() * 0.185) }; let top = if big { w.height() * 0.055 } else { w.height() * 0.135 };
-        self.lettering(ui, &p, shown, if old.is_some() { 0.0 } else { since }, gone, size, pos2(x0 - size * if big { 0.057 } else { 0.035 }, top)); gl::relief(&p, &th, w, if big { th.accent } else { th.text }, lamp, if big { 24.0 } else { 9.0 });
+        self.lettering(ui, &p, Letters { key: Id::unique(("letter", shown)), lines: shown.lines(), since: if old.is_some() { 0.0 } else { since }, gone, size, at: pos2(x0 - size * if big { 0.057 } else { 0.035 }, top), even: false, wave: shown == Step::Wait, sinks: big }); gl::relief(&p, &th, w, if big { th.accent } else { th.text }, lamp, if big { 24.0 } else { 9.0 });
 
         // Then whatever answers it.
         let e = if old.is_some() { 1.0 - gone } else { self.m.enter(since + 0.22, 0) }; let live = old.is_none() && !self.login.busy && !self.covered(); let p = self.layer(ui, e); let rise = if old.is_some() { 0.0 } else { (1.0 - e) * 34.0 };
@@ -73,20 +77,25 @@ impl App {
         self.flow = self.flow.max(if calm { 0.0 } else { 0.35 }); if !calm { self.ctx.request_repaint_after_secs(1.0 / 30.0) }
     }
 
+    /// The lamp follows the pointer, `reach` of the way, and every shadow on screen follows the lamp.
+    pub fn lamp(&mut self, ui: &Ui, reach: f32) -> Pos2 {
+        let w = self.win; let home = pos2(w.width() * 0.10, -w.height() * 0.35); let calm = self.m.reduce; let q = ui.input(|i| i.pointer.hover_pos()).filter(|_| !calm); let to = q.map_or(home, |q| home + (q - home) * reach); let s = Spec { k: 70.0, c: 15.0 }; let lamp = pos2(self.m.to(Id::unique("lx"), to.x, s), self.m.to(Id::unique("ly"), to.y, s));
+        let d = (lamp - w.center()) / ((lamp - w.center()).length() + 200.0); self.th.lamp = (d + vec2(-0.45, -0.60)).normalized(); lamp
+    }
     /// Lays out one headline letter by letter into the relief mask. Each rises on its own spring while
     /// its weight runs from light to black.
-    #[allow(clippy::too_many_arguments)]
-    fn lettering(&mut self, ui: &Ui, p: &Painter, step: Step, since: f64, gone: f32, size: f32, at: Pos2) {
+    pub fn lettering(&mut self, ui: &Ui, p: &Painter, l: Letters) {
+        let Letters { key, lines, since, gone, size, at, even, wave, sinks } = l;
         let q = ui.input(|i| i.pointer.hover_pos()).filter(|_| gone == 0.0); let mut n = 0;
-        for (row, line) in step.lines().iter().enumerate() {
+        for (row, line) in lines.iter().enumerate() {
             let mut x = at.x; let y = at.y + row as f32 * size * 0.98;
             for ch in line.chars() {
                 if ch == ' ' { x += size * 0.24; continue }
-                let id = Id::unique(("letter", step, n)); let k = ((self.now - since) as f32 - n as f32 * 0.032) / 0.75; let e = if self.m.reduce { 1.0 } else { ease_out(k) }; if k < 1.0 && !self.m.reduce { self.m.moving = true }
-                let g = layout(p, ch.encode_utf8(&mut [0; 4]), size, (mix(300.0, 900.0, e) / 60.0).round() * 60.0, Color32::WHITE, f32::INFINITY, 1); let r = Rect::from_min_size(pos2(x, y), g.size()); let over = q.is_some_and(|q| r.shrink2(vec2(0.0, size * 0.12)).contains(q));
-                if k < 0.0 { self.m.set(id, 0.0) } let wave = step == Step::Wait && !self.m.reduce; if wave { self.m.moving = true } let to = if wave { (self.now as f32 * 5.0 - n as f32 * 0.65).sin() } else if over { -1.0 } else { 1.0 };
-                let lv = (self.m.from(id, 0.0, to, Spec { k: 190.0, c: if over { 24.0 } else { 14.0 } }) * (1.0 - gone)).clamp(-1.0, 1.0); let ink = if step == Step::Hello { (-lv * 1.3).clamp(0.0, 1.0) } else { 1.0 };
-                let mut o = p.clone(); o.multiply_opacity(smooth(0.0, 0.45, e) * (1.0 - gone)); o.galley_with_override_text_color(r.min + vec2(0.0, (1.0 - e) * size * 0.30), g, Color32::from_rgb(255, ((0.5 + 0.5 * lv) * 255.0) as u8, (ink * 255.0) as u8)); x += r.width(); n += 1;
+                let id = key.with(n); let k = ((self.now - since) as f32 - n as f32 * 0.032) / 0.75; let e = if self.m.reduce { 1.0 } else { ease_out(k) }; if k < 1.0 && !self.m.reduce { self.m.moving = true }
+                let g = layout(p, ch.encode_utf8(&mut [0; 4]), size, (mix(300.0, 900.0, e) / 60.0).round() * 60.0, Color32::WHITE, f32::INFINITY, 1); let wide = if even { size * if ch.is_ascii_digit() { DIGIT } else { COMMA } } else { g.size().x }; let r = Rect::from_min_size(pos2(x + (wide - g.size().x) * 0.5, y), g.size()); let over = q.is_some_and(|q| r.shrink2(vec2(0.0, size * 0.12)).contains(q));
+                if k < 0.0 { self.m.set(id, 0.0) } let wave = wave && !self.m.reduce; if wave { self.m.moving = true } let to = if wave { (self.now as f32 * 5.0 - n as f32 * 0.65).sin() } else if over { -1.0 } else { 1.0 };
+                let lv = (self.m.from(id, 0.0, to, Spec { k: 190.0, c: if over { 24.0 } else { 14.0 } }) * (1.0 - gone)).clamp(-1.0, 1.0); let ink = if sinks { (-lv * 1.3).clamp(0.0, 1.0) } else { 1.0 };
+                let mut o = p.clone(); o.multiply_opacity(smooth(0.0, 0.45, e) * (1.0 - gone)); o.galley_with_override_text_color(r.min + vec2(0.0, (1.0 - e) * size * 0.30), g, Color32::from_rgb(255, ((0.5 + 0.5 * lv) * 255.0) as u8, (ink * 255.0) as u8)); x += wide; n += 1;
             }
         }
     }

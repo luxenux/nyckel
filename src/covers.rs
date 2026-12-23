@@ -81,6 +81,8 @@ impl Covers {
     pub fn palette(&mut self, id: &str) -> Option<Palette> { let p = self.pals.get(id).copied(); if p.is_none() { self.ask(id, Size::M) } p }
 }
 
+/// A cover for something drawn outside the window. Waits for the server if it has to.
+pub fn picture(api: &Api, id: &str) -> Option<ColorImage> { if id.is_empty() { return None } load(api, &(id.to_owned(), Size::L)).map(|x| x.0) }
 fn load(api: &Api, (id, size): &Key) -> Option<(ColorImage, Palette)> {
     let disk = disk_cache();
     let account = api.server.key();

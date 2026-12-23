@@ -74,6 +74,11 @@ impl App {
         let r = self.setting(ui, v, &mut y, "Translations", "Shows a translation or pronunciation under each line when the lyrics include one.", x1); if self.toggle_at(ui, v, "Translations", r, self.cfg.gloss) { self.cfg.gloss = !self.cfg.gloss; self.cfg.save() }
         let r = self.setting(ui, v, &mut y, "Timing", "Wireless speakers play a little late. Move the slider left if the words run ahead of the music.", x1); let n = self.cfg.nudge; let said = if n.abs() < 0.03 { "In time".to_owned() } else { format!("{:.2} seconds {}", n.abs(), if n > 0.0 { "earlier" } else { "later" }) }; if let Some(k) = self.slide_at(ui, v, "Lyrics timing", &said, r, n / 2.0 + 0.5) { self.cfg.nudge = ((k - 0.5) * 2.0 / 0.05).round() * 0.05 }
 
+        self.section(ui, v, &mut y, "Your year in music");
+        let r = self.setting(ui, v, &mut y, "Listening notes", "Writes down what you play and when, on this computer only. Your year in music is made from these notes and from the play counts on your server.", x1); if self.toggle_at(ui, v, "Listening notes", r, self.cfg.diary) { self.cfg.diary = !self.cfg.diary; self.cfg.save(); self.date() }
+        let mut x = v.r.left(); for year in self.years.clone() { let (h, r) = pill_btn(ui, &v.p, &mut self.m, &th, Id::unique(("set-year", year)), pos2(x, y + 6.0), "", &format!("Look back on {year}"), false, live); x = r.right() + 14.0; if h.click { self.look_back(year) } }
+        if pill_btn(ui, &v.p, &mut self.m, &th, Id::unique("set-forget"), pos2(x, y + 6.0), ic::TRASH, "Delete the notes", false, live).0.click { self.open_sheet(Dialog::Forget, String::new(), String::new()) } y += 70.0;
+
         self.section(ui, v, &mut y, "Accounts"); let servers = self.cfg.servers.clone();
         for (i, s) in servers.iter().enumerate() {
             let on = i == self.cfg.active; let r = Rect::from_min_max(pos2(v.r.left() - 14.0, y + 4.0), pos2(x1 + 14.0, y + 80.0)); y += 88.0; let id = Id::unique(("account", &s.base, &s.user)); let h = hit(ui, id, r, live && !on); if on { say(ui, id.with("now"), r.with_max_x(r.right() - 160.0), Role::Label, &format!("Signed in to {} as {}", s.host(), s.user)) } else { tag(ui, id, Role::Button, &format!("Switch to {} on {}", s.user, s.host())) } let lv = level(&mut self.m, id, &h, 0.0, on); mould(&v.p, &th, r, 24.0, lv, 5.0); if h.focus { ring(&v.p, &th, r, 24.0) }

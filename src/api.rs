@@ -24,6 +24,9 @@ pub struct Playlist { pub id: String, pub name: String, pub songs: u32, pub lock
 pub struct Genre { pub name: String, pub albums: u32, pub songs: u32 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Station { pub id: String, pub name: String, pub url: String }
+/// A song and what the server knows about its plays: how many ever, when the last one was, and when the song came. `by` is its first artist alone.
+#[derive(Clone, Debug, Default)]
+pub struct Count { pub song: Arc<Song>, pub by: String, pub year: u32, pub plays: u32, pub last: String, pub added: String }
 #[derive(Default)]
 pub struct Found { pub artists: Vec<Artist>, pub albums: Vec<Arc<Album>>, pub songs: Vec<Arc<Song>> }
 
@@ -44,6 +47,7 @@ fn album(v: &Value) -> Arc<Album> {
     Arc::new(Album { id: s(v, "id"), name: s(v, "name"), artist: s(v, "artist"), artist_id: s(v, "artistId"), cover: s(v, "coverArt"), year: n(v, "year"), songs: n(v, "songCount"), secs: n(v, "duration"), created: s(v, "created"), genres, starred: v["starred"].is_string(), rating: n(v, "userRating").min(5) as u8 })
 }
 fn song(v: &Value) -> Arc<Song> { let gain = |k: &str| v["replayGain"][k].as_f64().unwrap_or(0.0) as f32; Arc::new(Song { id: s(v, "id"), title: s(v, "title"), artist: s(v, "artist"), artist_id: s(v, "artistId"), album: s(v, "album"), album_id: s(v, "albumId"), cover: s(v, "coverArt"), secs: v["duration"].as_f64().unwrap_or(0.0) as f32, track: n(v, "track"), starred: v["starred"].is_string(), suffix: s(v, "suffix"), gain: gain("trackGain"), album_gain: gain("albumGain"), rating: n(v, "userRating").min(5) as u8, genre: s(v, "genre"), ..Default::default() }) }
+fn counted(v: &Value) -> Count { let by = list(v, "artists").next().map(|a| s(a, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| s(v, "artist")); Count { song: song(v), by, year: n(v, "year"), plays: n(v, "playCount"), last: s(v, "played"), added: s(v, "created") } }
 fn artist(v: &Value) -> Artist { Artist { id: s(v, "id"), name: s(v, "name"), albums: n(v, "albumCount") } }
 pub fn enc(t: &str) -> String { t.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 pub fn random_hex(bytes: usize) -> String {
@@ -56,6 +60,8 @@ fn at_home(host: &str) -> bool {
     let h = host.split(['/', ':']).next().unwrap_or(""); let v4: Vec<u8> = h.split('.').filter_map(|x| x.parse().ok()).collect();
     h == "localhost" || !h.contains('.') || [".local", ".lan", ".home", ".home.arpa", ".internal"].iter().any(|t| h.ends_with(t)) || v4.len() == 4 && matches!((v4[0], v4[1]), (127, _) | (10, _) | (192, 168) | (172, 16..=31) | (100, 64..=127))
 }
+/// The full addresses to try for one that was typed in. Only a server at home is tried without encryption.
+fn ways(base: &str) -> Vec<String> { let base = base.trim().trim_end_matches('/'); if base.contains("://") { vec![base.into()] } else if at_home(base) { vec![format!("https://{base}"), format!("http://{base}")] } else { vec![format!("https://{base}")] } }
 /// Formats the built-in decoder reads. Everything else is asked for as MP3.
 pub fn native(suffix: &str) -> bool { ["mp3", "flac", "m4a", "aac", "ogg", "wav", "aiff", "aif", "mp4", "alac"].contains(&suffix.to_ascii_lowercase().as_str()) }
 
@@ -73,10 +79,8 @@ impl Api {
 
     /// Works out what kind of server answers at an address, then signs in. The password is only sent once that is known.
     pub fn login(base: &str, user: &str, pass: &str, device: String, kbps: Arc<AtomicU32>) -> R<Api> {
-        let base = base.trim().trim_end_matches('/'); let mut api = Api::new(Server::default(), device, kbps);
-        let tries: Vec<String> = if base.contains("://") { vec![base.into()] } else if at_home(base) { vec![format!("https://{base}"), format!("http://{base}")] } else { vec![format!("https://{base}")] };
-        let mut last = Err(String::new());
-        for t in tries { last = api.probe(&t).map(|k| (t, k)); if last.is_ok() { break } }
+        let mut api = Api::new(Server::default(), device, kbps); let mut last = Err(String::new());
+        for t in ways(base) { last = api.probe(&t).map(|k| (t, k)); if last.is_ok() { break } }
         let (base, kind) = last?; api.server = Server { kind, base, user: user.into(), ..Default::default() };
         if api.jf() { jellyfin::sign_in(&mut api, pass)? } else {
             api.server.salt = random_hex(12); api.server.token = Md5::digest(format!("{pass}{}", api.server.salt).as_bytes()).iter().map(|b| format!("{b:02x}")).collect(); api.get("ping", "")?;
@@ -150,6 +154,32 @@ impl Api {
     pub fn starred(&self) -> R<Vec<Arc<Song>>> { if self.jf() { return jellyfin::starred(self) } Ok(list(&self.get("getStarred2", "")?["starred2"], "song").map(song).collect()) }
     pub fn random(&self, k: u32) -> R<Vec<Arc<Song>>> { if self.jf() { return jellyfin::random(self, k) } Ok(list(&self.get("getRandomSongs", &format!("&size={k}"))?["randomSongs"], "song").map(song).collect()) }
     pub fn songs(&self, offset: usize, k: usize) -> R<Vec<Arc<Song>>> { if self.jf() { return jellyfin::songs(self, offset, k) } Ok(list(&self.get("search3", &format!("&query=&artistCount=0&albumCount=0&songCount={k}&songOffset={offset}"))?["searchResult3"], "song").map(song).collect()) }
+    /// Every song that was ever played. There is no way to ask for just those, so this reads through all of them.
+    pub fn counts(&self) -> R<Vec<Count>> {
+        if self.jf() { return jellyfin::counts(self) }
+        collect_counts(|at, k| Ok(list(&self.get("search3", &format!("&query=&artistCount=0&albumCount=0&songCount={k}&songOffset={at}"))?["searchResult3"], "song").map(counted).collect()))
+    }
+    /// Whether this is a Navidrome, and if so whether the history it keeps is at the address Nyckel uses. An older one has none, and something in between may not pass it on.
+    pub fn keeps_history(&self) -> Option<bool> {
+        if self.jf() || self.get("ping", "").ok()?["type"] != "navidrome" { return None }
+        self.history_at(&self.server.base).ok()
+    }
+    /// Whether a history answers at an address. It turns away anyone who isn't signed in, in its own words.
+    fn history_at(&self, base: &str) -> R<bool> {
+        let mut r = self.agent.get(format!("{base}/api/scrobble?_start=0&_end=1")).call().map_err(friendly)?; let v: Value = r.body_mut().with_config().limit(1 << 16).read_to_vec().ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(); Ok(r.status() == 401 && v["error"].is_string())
+    }
+    /// Every play Navidrome wrote down for this account, oldest first: the song and the time. It shows them only to someone signed in the way
+    /// its own website does, which takes the password. That is only sent once a history is known to be there, and not kept.
+    pub fn history(&self, base: &str, pass: &str) -> R<Vec<(String, i64)>> {
+        const NONE: &str = "There is no play history at that address. It takes a recent version of Navidrome."; let json = |mut r: ureq::http::Response<ureq::Body>| -> R<(u16, Value)> { let b = r.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(friendly)?; Ok((r.status().as_u16(), serde_json::from_slice(&b).unwrap_or_default())) };
+        let mut last = Err(NONE.to_owned()); for t in ways(base) { last = self.history_at(&t).map(|here| (t, here)); if last.is_ok() { break } }
+        let (base, here) = last?; if !here { return Err(NONE.into()) } let who = serde_json::json!({ "username": self.server.user, "password": pass }).to_string();
+        let (code, v) = self.agent.post(format!("{base}/auth/login")).header("Content-Type", "application/json").send(&who).map_err(friendly).and_then(json)?; let Some(key) = v["token"].as_str() else { return Err(match code { 401 if v["error"].is_string() => WRONG.into(), 429 | 500.. => friendly(ureq::Error::StatusCode(code)), _ => NONE.into() }) }; let mut out: Vec<(String, i64)> = vec![]; let mut seen = 0;
+        loop {
+            let (code, v) = json(self.agent.get(format!("{base}/api/scrobble?_start={}&_end={}&_sort=submissionTime&_order=ASC", out.len(), out.len() + 5000)).header("X-ND-Authorization", format!("Bearer {key}")).call().map_err(friendly)?)?; let Some(rows) = v.as_array().filter(|_| code < 400) else { return Err(if code == 429 || code >= 500 { friendly(ureq::Error::StatusCode(code)) } else { NONE.into() }) };
+            out.extend(rows.iter().map(|r| (s(r, "mediaFileId"), r["submissionTime"].as_i64().unwrap_or(0)))); if rows.len() < 5000 || out.len() == seen { return Ok(out) } seen = out.len();
+        }
+    }
     pub fn search(&self, q: &str) -> R<Found> {
         if self.jf() { return jellyfin::search(self, q) } let v = self.get("search3", &format!("&query={}&artistCount=3&albumCount=4&songCount=6", enc(q)))?; let v = &v["searchResult3"];
         Ok(Found { artists: list(v, "artist").map(artist).collect(), albums: list(v, "album").map(album).collect(), songs: list(v, "song").map(song).collect() })
@@ -226,6 +256,10 @@ pub(crate) fn collect_songs(mut page: impl FnMut(usize, u32) -> R<Vec<Arc<Song>>
         offset += count;
     }
 }
+pub(crate) fn collect_counts(mut page: impl FnMut(usize, usize) -> R<Vec<Count>>) -> R<Vec<Count>> {
+    let (mut out, mut seen, mut at) = (vec![], std::collections::HashSet::new(), 0);
+    loop { let rows = page(at, 500)?; let (n, was) = (rows.len(), seen.len()); out.extend(rows.into_iter().filter(|c| seen.insert(c.song.id.clone()) && c.plays > 0)); if n < 500 || seen.len() == was { return Ok(out) } at += n }
+}
 fn many(k: &str, ids: &[String]) -> String { ids.iter().map(|i| format!("&{k}={}", enc(i))).collect() }
 
 
@@ -272,10 +306,27 @@ mod tests {
     #[test]
     fn plain_http_only_at_home() { for h in ["localhost:4533", "192.168.1.4", "10.0.0.2:80/music", "nas", "music.local", "172.20.1.1", "100.101.1.2"] { assert!(at_home(h), "{h}") } for h in ["music.example.com", "8.8.8.8", "172.32.0.1", "192.169.1.1", "local.example.org:4533"] { assert!(!at_home(h), "{h}") } }
     /// A server that answers each request with whatever `say` returns for its first line.
+    /// Reads all it is sent before it answers. Hanging up on something unread can cut the answer short too.
     fn pretend(say: fn(&str) -> (u16, &'static str)) -> String {
         use std::io::{BufRead, BufReader}; let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let at = format!("http://{}", l.local_addr().unwrap());
-        std::thread::spawn(move || for c in l.incoming() { let mut c = c.unwrap(); let mut head = BufReader::new(c.try_clone().unwrap()).lines().map_while(Result::ok); let first = head.next().unwrap_or_default(); head.find(|l| l.is_empty()); let (code, body) = say(&first); let _ = write!(c, "HTTP/1.1 {code} x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()); });
+        std::thread::spawn(move || for c in l.incoming() {
+            let mut c = c.unwrap(); let mut r = BufReader::new(c.try_clone().unwrap()); let head: Vec<String> = r.by_ref().lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+            let sent = head.iter().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok()).unwrap_or(0); let _ = r.read_exact(&mut vec![0; sent]);
+            let (code, body) = say(head.first().map_or("", String::as_str)); let _ = write!(c, "HTTP/1.1 {code} x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        });
         at
+    }
+    #[test]
+    fn reads_the_history_navidrome_keeps() {
+        let ask = |at: String, pass: &str| { let api = Api::new(Server { user: "me".into(), base: at.clone(), ..Default::default() }, String::new(), Default::default()); (api.keeps_history(), api.history(&at, pass)) };
+        const PING: (u16, &str) = (200, r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome"}}"#);
+        let new = pretend(|l| if l.contains("/rest/ping") { PING } else if l.contains("/auth/login") { (200, r#"{"token":"t"}"#) } else if l.contains("_end=1 ") { (401, r#"{"error":"Not authenticated"}"#) } else if l.contains("/api/scrobble?_start=0&") { (200, r#"[{"id":1,"mediaFileId":"a","submissionTime":5},{"id":2,"mediaFileId":"b","submissionTime":9}]"#) } else { (404, "") });
+        assert_eq!(ask(new, "x"), (Some(true), Ok(vec![("a".into(), 5), ("b".into(), 9)])));
+        let shut = pretend(|l| if l.contains("/rest/ping") { PING } else { (401, r#"{"error":"Invalid username or password"}"#) }); assert_eq!(ask(shut, "x"), (Some(true), Err(WRONG.into())));
+        // An older version has nothing there, and a program in between may not pass it on.
+        // Nothing there gets to see the password.
+        let old = pretend(|l| { assert!(!l.contains("/auth/login")); if l.contains("/rest/ping") { PING } else { (404, "") } }); let (here, r) = ask(old, "x"); assert_eq!(here, Some(false)); assert!(r.unwrap_err().contains("no play history"));
+        assert_eq!(ask(pretend(|l| if l.contains("/rest/ping") { (200, r#"{"subsonic-response":{"status":"ok","type":"gonic"}}"#) } else { (404, "") }), "x").0, None);
     }
     #[test]
     fn reads_the_answer_behind_a_401() {

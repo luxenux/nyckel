@@ -11,7 +11,7 @@ Nyckel plays music from [Navidrome](https://www.navidrome.org), [Jellyfin](https
 | System | Download | Then |
 | --- | --- | --- |
 | **Windows** 10 or 11 | [Nyckel-Setup.exe](https://github.com/luxenux/nyckel/releases/latest/download/Nyckel-Setup.exe) | Run it. Nyckel is in the Start menu. |
-| **macOS** | Coming soon | It is still being built and tested. |
+| **macOS** 11 or later | [Nyckel.dmg](https://github.com/luxenux/nyckel/releases/latest/download/Nyckel.dmg) | Open it and drag Nyckel to Applications. |
 | **Any Linux** | [Nyckel-x86_64.AppImage](https://github.com/luxenux/nyckel/releases/latest/download/Nyckel-x86_64.AppImage) | Allow it to run (see below) and open it. It adds itself to your app launcher. |
 | **Debian 12, Ubuntu 22.04, Mint 21** or later | [nyckel_amd64.deb](https://github.com/luxenux/nyckel/releases/latest/download/nyckel_amd64.deb) | `sudo apt install ./nyckel_amd64.deb` |
 | **Fedora** | [nyckel.x86_64.rpm](https://github.com/luxenux/nyckel/releases/latest/download/nyckel.x86_64.rpm) | `sudo dnf install ./nyckel.x86_64.rpm` |
@@ -71,6 +71,8 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
   <img src="media/lyrics-dark.webp" width="49%" alt="Japanese lyrics with their pronunciation and translation">
   <img src="media/genres-dark.webp" width="49%" alt="A wall of genres">
   <img src="media/queue-light.webp" width="49%" alt="The queue beside the home page">
+  <img src="media/year-dark.webp" width="49%" alt="The minutes you listened this year">
+  <img src="media/year-light.webp" width="49%" alt="A year in music on one card, ready to save as a picture">
   <img src="media/equalizer-dark.webp" width="98.5%" alt="The ten-band equalizer in Settings">
 </p>
 
@@ -92,6 +94,11 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 - Internet radio, downloads, a sleep timer and several accounts
 - Search that answers as you type
 
+**Your year in music**
+- In December and January, Home invites you to look back: how long you listened, and your artists, songs, albums and genres of the year
+- Save it as a picture, or turn your top songs into a playlist
+- Made on your own computer from your server's play counts. Servers only keep one total per song, so the first year can include older plays of songs you already had. A recent Navidrome also keeps a history of every play. Give Nyckel your password once more to read it, and the numbers are exact.
+
 **Comfort**
 - Keeps playing when you close the window: by the clock on Windows and Linux, in the Dock on a Mac, or not at all if you'd rather it quit
 - Light and dark, in colours taken from the cover that's playing
@@ -104,6 +111,8 @@ Nyckel has no tracking, no ads and no account of its own. Your music, your searc
 
 - **GitHub, for new versions.** It asks when it starts and once a day while it stays open. GitHub sees your internet address and the version you have, as it would if you visited the download page. This is on to begin with.
 - **[lrclib.net](https://lrclib.net), for missing lyrics.** It gets the artist, title, album and length of the songs you play. This is off until you turn it on.
+
+For your year in music, Nyckel writes down which songs you play and when. That stays in the settings folder on your computer. You can turn it off or delete it under **Settings, Your year in music**.
 
 Your password is never saved. Nyckel keeps a sign-in token in a file on your computer instead:
 
@@ -118,7 +127,7 @@ Nyckel keeps up to 128 MiB of cover art on disk across your servers. When it nee
 ## Not there yet
 
 - Media keys and lock screen controls on Windows and macOS (they work on Linux)
-- Editing smart playlists, browsing by folder, share links and a tray icon
+- Editing smart playlists, browsing by folder and share links
 
 ## Build it yourself
 

@@ -48,7 +48,8 @@ pub fn clock(p: &Painter, pos: Pos2, a: Align2, secs: f32, size: f32, weight: f3
 }
 pub fn time(s: f32) -> String { let s = s.max(0.0) as u32; if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
 pub fn span(s: u32) -> String { let m = (s + 30) / 60; if m >= 60 { format!("{} hr {} min", m / 60, m % 60) } else { format!("{} min", m.max(1)) } }
-pub fn count(n: usize, one: &str) -> String { let t = n.to_string(); let mut o = String::new(); for (i, c) in t.chars().enumerate() { if i > 0 && (t.len() - i) % 3 == 0 { o.push(',') } o.push(c) } format!("{o} {one}{}", if n == 1 { "" } else { "s" }) }
+pub fn figure(n: usize) -> String { let t = n.to_string(); let mut o = String::new(); for (i, c) in t.chars().enumerate() { if i > 0 && (t.len() - i) % 3 == 0 { o.push(',') } o.push(c) } o }
+pub fn count(n: usize, one: &str) -> String { format!("{} {one}{}", figure(n), if n == 1 { "" } else { "s" }) }
 
 pub fn icon(p: &Painter, c: Pos2, s: &str, size: f32, col: Color32) { glyph(p, c, s, FontId::proportional(size), col) }
 pub fn icon_fill(p: &Painter, c: Pos2, s: &str, size: f32, col: Color32) { glyph(p, c, s, FontId::new(size, FontFamily::Name(FILL.into())), col) }

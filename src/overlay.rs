@@ -15,7 +15,7 @@ enum Act { Play, Shuffle, Next, Last, Collect, Love, Similar, Save, Album, Artis
 /// `back` is where keyboard focus returns when the menu closes.
 pub struct Menu { pub at: Pos2, pub what: Thing, pub since: f64, back: Option<Id>, fresh: bool }
 
-pub enum Dialog { New(Vec<String>, String), Rename(Playlist), Drop(Playlist), Pick(Vec<String>, String), Station(Station), DropStation(Station), Leave(usize), WhatsNew }
+pub enum Dialog { New(Vec<String>, String), Rename(Playlist), Drop(Playlist), Pick(Vec<String>, String), Station(Station), DropStation(Station), Leave(usize), Forget, History(i32, bool), WhatsNew }
 pub struct Sheet { what: Dialog, since: f64, a: String, b: String, error: Option<String>, fresh: bool, scroll: Scroll, back: Option<Id> }
 
 fn songs_of(a: &Api, w: &Thing) -> Result<Vec<Arc<Song>>, String> { match w { Thing::Song { song, .. } => Ok(vec![song.clone()]), Thing::Album(x) => a.album_songs(&x.id), Thing::List(l) if l.id == STARRED => a.starred(), Thing::List(l) => a.playlist_songs(&l.id), Thing::Genre(g) => a.all_genre_songs(&g.name), _ => Ok(vec![]) } }
@@ -222,10 +222,12 @@ impl App {
             Dialog::New(ids, what) if ids.is_empty() || what.is_empty() => ("New playlist".to_owned(), String::new(), "Create"), Dialog::New(ids, what) => ("New playlist".into(), format!("Starts with {} from {what}.", count(ids.len(), "song")), "Create"),
             Dialog::Rename(_) => ("Rename playlist".into(), String::new(), "Rename"), Dialog::Drop(l) => (format!("Delete {}?", l.name), "The playlist is removed from your server for good. The songs in it stay.".into(), "Delete"), Dialog::Pick(ids, what) => ("Add to playlist".into(), if ids.len() == 1 { what.clone() } else { format!("{} from {what}", count(ids.len(), "song")) }, ""),
             Dialog::Station(x) => (if x.id.is_empty() { "Add a station" } else { "Edit station" }.into(), String::new(), "Save"), Dialog::DropStation(x) => (format!("Delete {}?", x.name), "The station is removed from your server.".into(), "Delete"),
-            Dialog::Leave(i) => { let x = self.cfg.servers.get(*i); (format!("Sign out of {}?", x.map_or("this server", |x| x.host())), "This computer forgets the account. Your music and playlists stay on the server.".into(), "Sign out") }
+            Dialog::Leave(i) => { let x = self.cfg.servers.get(*i); (format!("Sign out of {}?", x.map_or("this server", |x| x.host())), "This computer forgets the account and the listening notes it kept for it. Your music and playlists stay on the server.".into(), "Sign out") }
+            Dialog::Forget => ("Delete your listening notes?".into(), "This can't be undone. Your server keeps its own play counts.".into(), "Delete"),
+            Dialog::History(_, here) => ("Use my full history".into(), if *here { "Navidrome shows every play only after a full sign-in. Nyckel uses your password for that once and doesn't keep it." } else { "It isn't at the address Nyckel uses. If another program sits in between, type Navidrome's own address. Nyckel uses your password once and doesn't keep it." }.into(), "Read it"),
             Dialog::WhatsNew => (format!("What's new in Nyckel {VERSION}"), String::new(), "Learn more"),
         };
-        let fields: Vec<(&str, &str)> = match &s.what { Dialog::New(..) | Dialog::Rename(_) => vec![("Name", "")], Dialog::Station(_) => vec![("Name", ""), ("Stream address", "https://")], _ => vec![] }; let picks: Vec<Playlist> = if let Dialog::Pick(..) = &s.what { self.lib.playlists.iter().filter(|l| !l.locked).cloned().collect() } else { vec![] }; let pick = matches!(s.what, Dialog::Pick(..));
+        let fields: Vec<(&str, &str)> = match &s.what { Dialog::New(..) | Dialog::Rename(_) => vec![("Name", "")], Dialog::Station(_) => vec![("Name", ""), ("Stream address", "https://")], Dialog::History(..) => vec![("Navidrome's address", "music.example.com"), ("Password", "")], _ => vec![] }; let secret = matches!(s.what, Dialog::History(..)); let picks: Vec<Playlist> = if let Dialog::Pick(..) = &s.what { self.lib.playlists.iter().filter(|l| !l.locked).cloned().collect() } else { vec![] }; let pick = matches!(s.what, Dialog::Pick(..));
         let notes: Vec<_> = if whats_new {
             crate::update::release_changes().map(|line| {
                 let bullet = line.strip_prefix("- ");
@@ -235,7 +237,7 @@ impl App {
         } else { Vec::new() };
         let notes_gap = 10.0;
         let notes_h = notes.iter().map(|(_, label)| label.size().y + notes_gap).sum::<f32>().min(self.win.height() * 0.55);
-        let tg = layout(&p, &title, 30.0, 840.0, th.text, w - 64.0, 2); let ng = layout(&p, &note, 15.5, 430.0, th.text2, w - 64.0, 3); let nh = if note.is_empty() { 0.0 } else { ng.size().y + 10.0 }; let rh = 56.0; let lh = if pick { ((picks.len() + 1) as f32 * rh).min(self.win.height() * 0.46) + 12.0 } else { 0.0 }; let err = if s.error.is_some() { 34.0 } else { 0.0 };
+        let tg = layout(&p, &title, 30.0, 840.0, th.text, w - 64.0, 2); let ng = layout(&p, &note, 15.5, 430.0, th.text2, w - 64.0, 4); let nh = if note.is_empty() { 0.0 } else { ng.size().y + 10.0 }; let rh = 56.0; let lh = if pick { ((picks.len() + 1) as f32 * rh).min(self.win.height() * 0.46) + 12.0 } else { 0.0 }; let err = if s.error.is_some() { 34.0 } else { 0.0 };
         let h = 28.0 + tg.size().y + nh + fields.len() as f32 * 98.0 + err + lh + 28.0 + 48.0 + 26.0 + notes_h + if whats_new { 16.0 } else { 0.0 };
         let h = self.m.from(Id::unique("sheet-h").with(s.since.to_bits()), h, h, FLOW); let r = Rect::from_center_size(self.win.center() + vec2(0.0, (1.0 - e) * 22.0), vec2(w, h)); sheet(&p, &th, r, 34.0, 26.0); block(ui, "sheet", r); let x = r.left() + 32.0; let mut y = r.top() + 28.0; let tr = Rect::from_min_size(pos2(x, y), tg.size()); p.galley(tr.min, tg.clone(), th.text); say(ui, Id::unique("sheet-title"), tr, Role::Heading, &title); y += tg.size().y; if nh > 0.0 { let nr = Rect::from_min_size(pos2(x, y + 8.0), ng.size()); p.galley(nr.min, ng, th.text2); if fields.is_empty() && !pick { announce(ui, Id::unique("sheet-note"), nr, &format!("{title} {note}"), true) } else { say(ui, Id::unique("sheet-note"), nr, Role::Label, &note) } y += nh }
         if whats_new {
@@ -257,12 +259,14 @@ impl App {
                 }
             });
         }
-        let mut go = false; let mut done = away && live; let one = fields.len() == 1;
+        let mut go = false; let mut done = away && live; let one = fields.len() == 1; let mut next = false;
         for (i, (label, hint)) in fields.iter().enumerate() {
             text(&p, pos2(x + 4.0, y + 32.0), Align2::LEFT_BOTTOM, label, 14.0, 600.0, th.text2); let b = Rect::from_min_size(pos2(x, y + 38.0), vec2(w - 64.0, 52.0)); let id = Id::unique(("field", i)); let on = ui.memory(|m| m.has_focus(id)); mould(&p, &th, b, 20.0, -1.0, 4.5); let f = self.m.flag(id.with("f"), on, SNAP); if f > 0.01 { p.rect_stroke(b, round(20.0), Stroke::new(2.0 * f, th.mark), StrokeKind::Inside); }
-            let ir = b.shrink2(vec2(20.0, 0.0)); let buf = if i == 0 { &mut s.a } else { &mut s.b }; if buf.is_empty() { text(&p, ir.left_center(), Align2::LEFT_CENTER, hint, 18.0, 430.0, th.text3); } let f = input(ui, id, label, ir, buf, 18.0, 540.0, &th, false); if i == 0 && s.fresh { f.request_focus() } if f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) { if one || i == 1 { go = true } else { ui.memory_mut(|m| m.request_focus(Id::unique(("field", 1usize)))) } } if f.changed() { s.error = None } y += 98.0;
+            let ir = b.shrink2(vec2(20.0, 0.0)); let buf = if i == 0 { &mut s.a } else { &mut s.b }; if buf.is_empty() { text(&p, ir.left_center(), Align2::LEFT_CENTER, hint, 18.0, 430.0, th.text3); } let f = input(ui, id, label, ir, buf, 18.0, 540.0, &th, secret && i == 1); if i == (secret && !s.a.is_empty()) as usize && s.fresh { f.request_focus() } if f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) { if one || i == 1 { go = true } else { next = true } } if f.changed() { s.error = None } y += 98.0;
         }
         if let Some(m) = &s.error { icon_fill(&p, pos2(x + 12.0, y + 18.0), ic::WARNING_CIRCLE, 18.0, th.mark); let r = text(&p, pos2(x + 28.0, y + 18.0), Align2::LEFT_CENTER, m, 14.5, 540.0, th.text); announce(ui, Id::unique("sheet-error"), r, m, true); y += 34.0 }
+        // Only now, or the second field would take the same press of Enter and let go again.
+        if next { ui.memory_mut(|m| m.request_focus(Id::unique(("field", 1usize)))) }
         let mut chosen = None;
         if pick {
             let list = Rect::from_min_size(pos2(x - 12.0, y + 12.0), vec2(w - 40.0, lh - 12.0)); s.scroll.max = ((picks.len() + 1) as f32 * rh - list.height()).max(0.0); if live { wheel(ui, list, &mut s.scroll, self.now) } s.scroll.to = s.scroll.to.clamp(0.0, s.scroll.max); if s.scroll.y.step(s.scroll.to, Spec { k: 260.0, c: 32.0 }, self.dt) { self.m.moving = true } let sy = s.scroll.y.x; let cp = p.with_clip_rect(list);
@@ -273,7 +277,7 @@ impl App {
         let close = if whats_new { "Close" } else { "Cancel" };
         let bw = pill_w(&p, "", close, 48.0); let cid = Id::unique("sheet-no"); if fields.is_empty() && !pick && s.fresh { ui.memory_mut(|m| m.request_focus(cid)) } if pill_btn(ui, &p, &mut self.m, &th, cid, pos2(rx - bw, by), "", close, false, live).0.click { done = true }
         s.fresh = false; if let Some(i) = chosen { let Dialog::Pick(ids, what) = &s.what else { return }; if i == 0 { let d = Dialog::New(ids.clone(), what.clone()); self.sheet = Some(Sheet { what: d, since: self.now, a: String::new(), b: String::new(), error: None, fresh: true, scroll: Scroll::default(), back: s.back }); return } let (l, ids) = (picks[i - 1].clone(), ids.clone()); let said = format!("Added {} to {}", count(ids.len(), "song"), l.name); self.net.edit(move |a| { let r = a.add_to_playlist(&l.id, &ids); Msg::Changed(l.id, true, r, said) }); done = true }
-        if go { match self.submit(&s) { Ok(()) => done |= !whats_new, Err(e) => { s.error = Some(e); if !fields.is_empty() { ui.memory_mut(|m| m.request_focus(Id::unique(("field", 0usize)))) } } } }
+        if go { match self.submit(&s) { Ok(()) => done |= !whats_new, Err(e) => { s.error = Some(e); if !fields.is_empty() { let i = (secret && !s.a.trim().is_empty()) as usize; ui.memory_mut(|m| m.request_focus(Id::unique(("field", i)))) } } } }
         // Signing out or deleting may have replaced this dialog's surroundings, so only put it back if it is still wanted.
         let back = s.back; if !done { self.sheet = Some(s) } else if let Some(id) = back { ui.memory_mut(|m| m.request_focus(id)) }
     }
@@ -286,6 +290,9 @@ impl App {
             Dialog::Drop(l) => { let (id, name) = (l.id.clone(), l.name.clone()); self.lib.playlists.retain(|x| x.id != id); if self.page() == Page::List(id.clone()) { if self.stack.len() > 1 { self.back() } else { self.root(Page::Playlists) } } self.net.edit(move |x| { let r = x.delete_playlist(&id); Msg::Changed(String::new(), false, r, format!("Deleted {name}")) }) }
             Dialog::Station(x) => { if a.is_empty() { return Err("Type a name first.".into()) } if !(b.starts_with("http://") || b.starts_with("https://")) || b.len() < 11 { return Err("The address should start with http:// or https://".into()) } let x = Station { id: x.id.clone(), name: a, url: b }; self.net.edit(move |n| Msg::Stations(n.save_station(&x).and_then(|_| n.stations()))) }
             Dialog::DropStation(x) => { let id = x.id.clone(); self.lib.stations.retain(|s| s.id != id); self.net.edit(move |n| Msg::Stations(n.delete_station(&id).and_then(|_| n.stations()))) }
+            Dialog::History(..) if a.is_empty() => return Err("Type the address first.".into()), Dialog::History(..) if s.b.is_empty() => return Err("Type your password first.".into()),
+            Dialog::History(year, _) => self.read_history(*year, a, s.b.clone()),
+            Dialog::Forget => { crate::diary::erase(None); self.date(); self.note("Your listening notes are deleted") }
             Dialog::Leave(i) => self.sign_out(*i), Dialog::Pick(..) => {}
             Dialog::WhatsNew => crate::update::browse(&crate::update::page(Some(VERSION))),
         } Ok(())

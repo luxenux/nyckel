@@ -12,6 +12,8 @@ publish = false
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "wayland", "x11", "system_fonts", "clipboard", "accesskit"] }
 egui = { version = "0.38.1", default-features = false }
 egui_glow = "0.38.1"
+# Fonts for scripts ours lacks, in a picture drawn outside the window. The window library already brings this in.
+egui_system_font_provider = "0.38.1"
 glow = "0.17"
 egui-phosphor = { version = "0.15.0", default-features = false, features = ["regular", "fill"] }
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav", "symphonia-alac", "symphonia-aiff"] }
@@ -23,6 +25,10 @@ sha2 = "0.11"
 crossbeam-channel = "0.5"
 yaml-rust2 = { version = "0.13", default-features = false }
 
+[target.'cfg(unix)'.dependencies]
+# What the clock on the wall says. Everything here already uses it.
+libc = "0.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Desktop media controls. The accessibility layer already brings this same version in.
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
@@ -33,7 +39,7 @@ raw-window-handle = "0.6"
 
 # The tray icon. The window library already brings this same version in.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Time", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # Hiding the program the way a Mac does. The window library already brings these in too.
 [target.'cfg(target_os = "macos")'.dependencies]
