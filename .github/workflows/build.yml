@@ -278,7 +278,7 @@ jobs:
           mdls -name kMDItemDisplayName -name kMDItemKind /Applications/Nyckel.app || true
       - name: See it update itself while it is open
         run: |
-          pkill -x nyckel || true; sleep 1; app=/Applications/Nyckel.app; is() { plutil -extract CFBundleShortVersionString raw $app/Contents/Info.plist; }; is; python3 next/pretend-release.py 99.0.0 next & sleep 2
+          pkill -x nyckel || true; sleep 1; app=/Applications/Nyckel.app; is() { plutil -extract CFBundleShortVersionString raw $app/Contents/Info.plist; }; is; python3 next/pretend-release.py 99.0.0 next & until curl -s -o /dev/null http://127.0.0.1:8099/releases/latest; do sleep 0.5; done
           NYCKEL_UPDATE_FROM=http://127.0.0.1:8099 $app/Contents/MacOS/nyckel > log.txt 2>&1 &
           for i in $(seq 60); do test "$(is)" = 99.0.0 && break; sleep 1; done; cat log.txt; is; test "$(is)" = 99.0.0; codesign --verify --strict --verbose $app; sleep 3; ls -A /Applications | grep -i nyckel; test "$(ls -A /Applications | grep -ci nyckel)" = 1; hdiutil info | grep -i nyckel && exit 1
           screencapture -x shot-update.png || true; pgrep -x nyckel; pkill -x nyckel; sleep 1; open -a Nyckel; sleep 6; pgrep -x nyckel

@@ -145,7 +145,7 @@ impl Job {
             How::Hand => return Err("This copy can't replace itself.".into()),
         } Ok(true)
     }
-    fn look(&mut self) { (self.set)(State::Looking); match self.find() { Err(e) => (self.set)(State::Failed(None, e)), Ok(None) => (self.set)(if self.have == VERSION { State::Current } else { State::Ready(self.have.clone()) }), Ok(Some(v)) if self.how.quiet() => self.install(v), Ok(Some(v)) => (self.set)(State::Offer(v)) } }
+    fn look(&mut self) { (self.set)(State::Looking); match self.find() { Err(e) => { eprintln!("could not look for updates: {e}"); (self.set)(State::Failed(None, e)) } Ok(None) => (self.set)(if self.have == VERSION { State::Current } else { State::Ready(self.have.clone()) }), Ok(Some(v)) if self.how.quiet() => self.install(v), Ok(Some(v)) => (self.set)(State::Offer(v)) } }
     fn install(&mut self, v: String) {
         (self.set)(State::Fetching(v.clone())); let r = self.fetch(&v).and_then(|f| self.place(&f)); let _ = fs::remove_dir_all(&self.dir);
         (self.set)(match r { Ok(true) => { self.have = v.clone(); State::Ready(v) } Ok(false) => State::Offer(v), Err(e) => { eprintln!("could not update to {v}: {e}"); State::Failed(Some(v), e) } })

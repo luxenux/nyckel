@@ -4,7 +4,7 @@
 usage: pretend-release.py VERSION DIR [PORT]
 Then start Nyckel with NYCKEL_UPDATE_FROM=http://127.0.0.1:PORT (8099 unless given). Every file in DIR is a download.
 """
-import hashlib, http.server, pathlib, sys
+import hashlib, http.server, pathlib, socketserver, sys
 
 version, folder, port = sys.argv[1], pathlib.Path(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else 8099
 files = {f.name: f for f in folder.iterdir() if f.is_file()}
@@ -27,4 +27,6 @@ class Hub(http.server.BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
 
-http.server.ThreadingHTTPServer(("127.0.0.1", port), Hub).serve_forever()
+# Not HTTPServer: that one looks up this computer's name first, which takes up to a minute on a Mac.
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+socketserver.ThreadingTCPServer(("127.0.0.1", port), Hub).serve_forever()
