@@ -38,6 +38,8 @@ impl Lyrics {
     /// Whether any line carries a translation or a pronunciation.
     pub fn glossed(&self) -> bool { self.lines.iter().any(|l| !l.said.is_empty() || !l.means.is_empty()) }
     pub fn plain(t: &str) -> Lyrics { Lyrics { lines: t.trim().lines().take(LINES).map(|l| Line { text: cut(l.trim()).to_owned(), ..Default::default() }).collect(), ..Default::default() } }
+    /// The same words without their times, for when those make no sense.
+    pub fn still(self) -> Lyrics { Lyrics { synced: false, lines: self.lines.into_iter().filter(|l| !l.rest).map(|l| Line { at: 0.0, end: 0.0, words: vec![], back: l.back.map(|b| Box::new(Line { at: 0.0, end: 0.0, words: vec![], ..*b })), ..l }).collect(), online: self.online } }
     /// Puts lines in order, fills in the ends that sources leave out, and marks the rests.
     pub fn settle(mut self) -> Lyrics {
         fn sane(l: &mut Line) { for t in [&mut l.at, &mut l.end].into_iter().chain(l.words.iter_mut().flat_map(|w| [&mut w.at, &mut w.end])) { *t = if t.is_finite() { t.clamp(0.0, HOURS) } else { 0.0 } } 
@@ -139,7 +141,9 @@ pub fn lyricsfile(t: &str) -> Lyrics {
 }
 /// Turns one LRCLIB record into the richest lyrics it holds.
 pub fn lrclib(v: &Value) -> Lyrics {
-    let s = |k: &str| v[k].as_str().unwrap_or_default(); let mut l = lyricsfile(s("lyricsfile")); if l.lines.is_empty() || !l.synced { let t = lrc(s("syncedLyrics")); if t.synced { l = t } } if l.lines.is_empty() { l = Lyrics::plain(s("plainLyrics")) } l.lines.retain(|x| l.synced || !x.text.is_empty() || x.at == 0.0); l.online = true; l
+    let s = |k: &str| v[k].as_str().unwrap_or_default(); let mut l = lyricsfile(s("lyricsfile")); if l.lines.is_empty() || !l.synced { let t = lrc(s("syncedLyrics")); if t.synced { l = t } } if l.lines.is_empty() { l = Lyrics::plain(s("plainLyrics")) } l.lines.retain(|x| l.synced || !x.text.is_empty() || x.at == 0.0); l.online = true;
+    // Written there by `choose`.
+    if let Some(by) = v["shift"].as_f64() { for x in &mut l.lines { shift(x, -by as f32) } } l
 }
 
 #[cfg(test)]
