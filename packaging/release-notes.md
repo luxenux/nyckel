@@ -2,9 +2,10 @@ Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers.
 
 ## What's new
 
-- Fixed a crash that could happen when clearing a search with results.
-- Enter submits your search and keeps the results visible. Use the arrow keys and Enter to open or play a result.
-- What's new shows the release notes inside Nyckel, even offline. Reopen them from Settings or choose Learn more to visit the GitHub release.
+- Playing from an album moves it to the front of Recently played instead of adding it a second time. Albums that are already in there twice are tidied up.
+- The Windows installer has Nyckel's own look, in light and dark, and asks one thing at a time.
+- On a Mac, the disk image opens on a window that shows what to do.
+- You can check that a download is the real one. GitHub signs a record of the code and the build each file was made from.
 
 ## Installation
 
