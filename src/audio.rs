@@ -8,7 +8,7 @@ use rodio::{ChannelCount, Decoder, Player, SampleRate, Source, mixer::Mixer, sou
 use std::{
     collections::VecDeque,
     fs::File,
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom},
     sync::{Arc, Condvar, Mutex, atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed}},
     thread,
     time::{Duration, Instant},
@@ -21,12 +21,14 @@ const RING: usize = 4096;
 /// Enough data to start playing without waiting for the whole file.
 const HEAD: u64 = 384 << 10;
 
-pub struct Shared { pos: AtomicU32, pub buffering: AtomicBool, ring: Vec<AtomicU32>, head: AtomicUsize, rate: AtomicU32, pub clock: AtomicU32 }
+pub struct Shared { pos: AtomicU32, pub buffering: AtomicBool, ring: Vec<AtomicU32>, head: AtomicUsize, rate: AtomicU32, pub clock: AtomicU32, load: Mutex<Option<(String, Arc<Spool>)>> }
 impl Shared {
-    pub fn new() -> Arc<Shared> { Arc::new(Shared { pos: 0.into(), buffering: false.into(), ring: (0..RING).map(|_| AtomicU32::new(0)).collect(), head: 0.into(), rate: 44100.into(), clock: 0.into() }) }
+    pub fn new() -> Arc<Shared> { Arc::new(Shared { pos: 0.into(), buffering: false.into(), ring: (0..RING).map(|_| AtomicU32::new(0)).collect(), head: 0.into(), rate: 44100.into(), clock: 0.into(), load: Mutex::default() }) }
     /// Where the next play will begin, while nothing is loaded.
     pub fn park(&self, at: f32) { self.pos.store(at.to_bits(), Relaxed) }
     pub fn pos(&self) -> f32 { f32::from_bits(self.pos.load(Relaxed)) }
+    /// How much of a song has arrived, from 0 to 1. It is 0 while the server hasn't said how much there will be.
+    pub fn loaded(&self, id: &str) -> f32 { self.load.lock().unwrap().as_ref().filter(|l| l.0 == id).map_or(0.0, |l| l.1.loaded()) }
     /// Copies the most recent `out.len()` mono samples and returns their sample rate.
     pub fn tail(&self, out: &mut [f32]) -> f32 {
         let (h, n) = (self.head.load(Relaxed), out.len());
@@ -43,6 +45,10 @@ impl Fill {
     }
 }
 struct Spool { file: File, st: Mutex<Fill>, cv: Condvar, cancel: AtomicBool, wait_for_download: bool }
+impl Spool {
+    /// The length of a converted song is a guess, so only the end of the download counts as all of it.
+    fn loaded(&self) -> f32 { let s = self.st.lock().unwrap(); if s.done { 1.0 } else { s.len.map_or(0.0, |l| (s.written as f32 / l.max(1) as f32).min(0.98)) } }
+}
 struct Reader { s: Arc<Spool>, pos: u64 }
 
 #[cfg(unix)] fn read_at(f: &File, b: &mut [u8], at: u64) -> io::Result<usize> { std::os::unix::fs::FileExt::read_at(f, b, at) }
@@ -301,6 +307,8 @@ impl Engine {
             self.fading.retain_mut(|(p, g, over)| { *g -= dt / *over; p.set_volume(vol * curve(*g)); *g > 0.0 });
             if self.want && let Some(c) = self.cur.as_mut().filter(|c| c.live && c.rise < 1.0) { c.rise = (c.rise + dt / c.over).min(1.0); c.player.set_volume(vol * curve(c.rise)) }
             self.tick();
+            let now = self.cur.as_ref().and_then(|c| match &c.track.feed { Feed::File(s) => Some((&c.track.song.id, s)), Feed::Live(_) => None }); let mut was = self.sh.load.lock().unwrap();
+            if now.map(|n| Arc::as_ptr(n.1)) != was.as_ref().map(|w| Arc::as_ptr(&w.1)) { *was = now.map(|(id, s)| (id.clone(), s.clone())) }
         }
     }
 
@@ -467,7 +475,7 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io::{BufRead, BufReader}, net::TcpListener};
+    use std::{io::{BufRead, BufReader, Write}, net::TcpListener};
 
     fn wait_for(mut condition: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
