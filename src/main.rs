@@ -37,5 +37,16 @@ fn main() -> eframe::Result {
         system_font_fallback: true,
         ..Default::default()
     };
-    eframe::run_native("nyckel", opts, Box::new(|cc| { #[cfg(feature = "capture")] if let Some(z) = std::env::var("NYCKEL_ZOOM").ok().and_then(|z| z.parse().ok()) { cc.egui_ctx.set_zoom_factor(z) } Ok(Box::new(app::App::new(cc))) }))
+    let ran = eframe::run_native("nyckel", opts, Box::new(|cc| { #[cfg(feature = "capture")] if let Some(z) = std::env::var("NYCKEL_ZOOM").ok().and_then(|z| z.parse().ok()) { cc.egui_ctx.set_zoom_factor(z) } Ok(Box::new(app::App::new(cc))) }));
+    #[cfg(windows)] if let Err(e) = &ran { say(&format!("Nyckel couldn't start its graphics. Updating your graphics driver usually fixes this.\n\nDetails: {e}")) }
+    ran
+}
+
+/// A plain Windows message box. Started from the Start menu there is no console, so an error would otherwise go unseen.
+#[cfg(windows)]
+fn say(text: &str) {
+    #[link(name = "user32")]
+    unsafe extern "system" { fn MessageBoxW(owner: *mut std::ffi::c_void, text: *const u16, title: *const u16, kind: u32) -> i32; }
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>(); let (text, title) = (wide(text), wide("Nyckel"));
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), 0x10) };
 }
