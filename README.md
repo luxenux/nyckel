@@ -99,6 +99,8 @@ Your password is never saved. Nyckel keeps a sign-in token in a file on your com
 | Windows | `%APPDATA%\Nyckel` | `%LOCALAPPDATA%\Nyckel\Cache` |
 | macOS | `~/Library/Application Support/Nyckel` | `~/Library/Caches/Nyckel` |
 
+Nyckel keeps up to 128 MiB of cover art on disk across your servers. When it needs space, it removes the covers used least recently.
+
 ## Not there yet
 
 - Media keys and lock screen controls on Windows and macOS (they work on Linux)

@@ -18,7 +18,7 @@ pub struct Menu { pub at: Pos2, pub what: Thing, pub since: f64, back: Option<Id
 pub enum Dialog { New(Vec<String>, String), Rename(Playlist), Drop(Playlist), Pick(Vec<String>, String), Station(Station), DropStation(Station), Leave(usize) }
 pub struct Sheet { what: Dialog, since: f64, a: String, b: String, error: Option<String>, fresh: bool, scroll: Scroll, back: Option<Id> }
 
-fn songs_of(a: &Api, w: &Thing) -> Result<Vec<Arc<Song>>, String> { match w { Thing::Song { song, .. } => Ok(vec![song.clone()]), Thing::Album(x) => a.album_songs(&x.id), Thing::List(l) if l.id == STARRED => a.starred(), Thing::List(l) => a.playlist_songs(&l.id), Thing::Genre(g) => a.genre_songs(&g.name, 500), _ => Ok(vec![]) } }
+fn songs_of(a: &Api, w: &Thing) -> Result<Vec<Arc<Song>>, String> { match w { Thing::Song { song, .. } => Ok(vec![song.clone()]), Thing::Album(x) => a.album_songs(&x.id), Thing::List(l) if l.id == STARRED => a.starred(), Thing::List(l) => a.playlist_songs(&l.id), Thing::Genre(g) => a.all_genre_songs(&g.name), _ => Ok(vec![]) } }
 
 impl App {
     // ---- dock ----------------------------------------------------------------------------------

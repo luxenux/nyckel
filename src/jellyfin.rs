@@ -51,10 +51,19 @@ pub fn album_songs(a: &Api, id: &str) -> R<Vec<Arc<Song>>> { songs_of(items(a, &
 pub fn songs(a: &Api, at: usize, k: usize) -> R<Vec<Arc<Song>>> { songs_of(items(a, &format!("includeItemTypes=Audio&{SONG}&sortBy=Name,Album&startIndex={at}&limit={k}"))) }
 pub fn random(a: &Api, k: u32) -> R<Vec<Arc<Song>>> { songs_of(items(a, &format!("includeItemTypes=Audio&{SONG}&sortBy=Random&limit={k}"))) }
 pub fn starred(a: &Api) -> R<Vec<Arc<Song>>> { songs_of(items(a, &format!("includeItemTypes=Audio&{SONG}&filters=IsFavorite&sortBy=Name,Album"))) }
-pub fn genre_songs(a: &Api, name: &str, k: u32) -> R<Vec<Arc<Song>>> {
-    // Genre ids work everywhere; find this one's by asking an album or song that carries it.
+fn genre_filter(a: &Api, name: &str) -> String {
     let v = get(a, &format!("/Genres?userId={}&includeItemTypes=Audio,MusicAlbum", a.server.uid)).unwrap_or_default(); let id = list(&v, "Items").find(|g| s(g, "Name").eq_ignore_ascii_case(name)).map(|g| s(g, "Id"));
-    songs_of(items(a, &format!("includeItemTypes=Audio&{SONG}&{}&sortBy=Random&limit={k}", id.map_or(format!("genres={}", enc(name)), |i| format!("genreIds={i}")))))
+    id.map_or_else(|| format!("genres={}", enc(name)), |i| format!("genreIds={}", enc(&i)))
+}
+pub fn genre_songs(a: &Api, name: &str, k: u32) -> R<Vec<Arc<Song>>> {
+    let filter = genre_filter(a, name);
+    songs_of(items(a, &format!("includeItemTypes=Audio&{SONG}&{filter}&sortBy=Random&limit={k}")))
+}
+pub fn all_genre_songs(a: &Api, name: &str) -> R<Vec<Arc<Song>>> {
+    let filter = genre_filter(a, name);
+    crate::api::collect_songs(|offset, count| {
+        songs_of(items(a, &format!("includeItemTypes=Audio&{SONG}&{filter}&sortBy=Name,Album&startIndex={offset}&limit={count}")))
+    })
 }
 pub fn similar(a: &Api, id: &str) -> R<Vec<Arc<Song>>> { songs_of(get(a, &format!("/Items/{}/InstantMix?userId={}&limit=50&{SONG}", enc(id), a.server.uid))) }
 pub fn search(a: &Api, q: &str) -> R<Found> {

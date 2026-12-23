@@ -4,6 +4,13 @@ use egui::*;
 use std::sync::Arc;
 
 const TILT: f32 = 0.20;
+const GRID_GAP: f32 = 32.0;
+
+fn grid_layout(width: f32, want: f32) -> (usize, f32, f32) {
+    let cols = (((width + GRID_GAP) / (want + GRID_GAP)).round() as usize).max(2);
+    let side = (width - GRID_GAP * (cols - 1) as f32) / cols as f32;
+    (cols, side, side + 86.0)
+}
 
 impl App {
     pub fn pages_ui(&mut self, ui: &mut Ui, stage: f32) {
@@ -22,7 +29,7 @@ impl App {
         }
     }
     fn page_ui(&mut self, ui: &mut Ui, page: &Page, v: &View) {
-        match page { Page::Home => self.home(ui, v), Page::Albums => self.albums(ui, v), Page::Artists => self.artists(ui, v), Page::Songs => self.songs(ui, v), Page::Genres => self.genres(ui, v), Page::Playlists => self.playlists(ui, v), Page::Radio => self.radio(ui, v), Page::Settings => self.settings(ui, v), Page::Genre(g) => self.genre(ui, v, page, g), Page::Artist(id) => self.artist(ui, v, page, id), Page::Album(_) | Page::List(_) => self.collection(ui, v, page) }
+        match page { Page::Home => self.home(ui, v), Page::Albums => self.albums(ui, v), Page::Artists => self.artists(ui, v), Page::Songs => self.songs(ui, v), Page::Genres => self.genres(ui, v), Page::Playlists => self.playlists(ui, v), Page::Radio => self.radio(ui, v), Page::Settings => self.settings(ui, v), Page::Genre(_) | Page::Artist(_) => self.album_and_songs(ui, v, page), Page::Album(_) | Page::List(_) => self.collection(ui, v, page) }
     }
     fn trouble(&mut self, ui: &Ui, v: &View, e: &str) {
         let y = self.win.center().y - 70.0; text(&v.p, pos2(v.r.left(), y), Align2::LEFT_TOP, "Can't reach your library", 56.0, 860.0, self.th.text); text(&v.p, pos2(v.r.left(), y + 74.0), Align2::LEFT_TOP, e, 18.0, 430.0, self.th.text2); announce(ui, Id::unique("trouble"), Rect::from_min_size(pos2(v.r.left(), y), vec2(700.0, 100.0)), &format!("Can't reach your library. {e}"), true);
@@ -36,7 +43,7 @@ impl App {
 
     // ---- home: the reel --------------------------------------------------------------------------
     fn home(&mut self, ui: &mut Ui, v: &View) {
-        let items = { let n = self.lib.newest.clone(); self.resolve(&n) }; let recent = { let n = self.lib.recent.clone(); self.resolve(&n) };
+        let items = { let n = self.lib.newest.clone(); self.resolve(&n) }; let recent = self.recently_played();
         let f = (v.r.height() * 0.36).clamp(230.0, 400.0); let small = f * 0.62; let gap = 34.0; let top = 56.0;
         let picks = self.lib.random.clone(); let list_n = picks.len().min(8); let y2 = top + f + 176.0; let y3 = y2 + if recent.is_empty() { 0.0 } else { 298.0 };
         let sy = self.scroll(ui, &Page::Home, v.r, y3 + 60.0 + list_n.div_ceil(2) as f32 * 64.0 + 150.0, v.live); let o = -sy; let th = self.th;
@@ -108,26 +115,28 @@ impl App {
     /// Lays albums out in a grid whose cards spring to their slots, so sorting, zooming and resizing
     /// reflow the wall instead of redrawing it. Returns the height used.
     #[allow(clippy::too_many_arguments)]
-    pub fn grid(&mut self, ui: &Ui, v: &View, page: &Page, key: &str, items: &[Arc<Album>], y0: f32, sy: f32, want: f32) -> f32 {
-        let gap = 32.0; let cols = (((v.r.width() + gap) / (want + gap)).round() as usize).max(2); let s = (v.r.width() - gap * (cols - 1) as f32) / cols as f32; let rh = s + 46.0 + 40.0;
+    fn grid(&mut self, ui: &Ui, v: &View, page: &Page, key: &str, items: &[Arc<Album>], y0: f32, sy: f32, want: f32) {
+        let (cols, s, rh) = grid_layout(v.r.width(), want);
         let a0 = ((((sy - y0) / rh).floor().max(0.0) as usize) * cols).saturating_sub(cols); let a1 = ((((sy + self.win.height() - y0) / rh).ceil().max(0.0) as usize + 1) * cols).min(items.len());
         let mut last = None;
-        for i in a0..a1.max(a0) { let a = &items[i]; let slot = Rect::from_min_size(pos2(v.r.left() + (i % cols) as f32 * (s + gap), y0 + (i / cols) as f32 * rh), Vec2::splat(s)); let id = Id::unique(("card", page, &a.id));
+        for i in a0..a1.max(a0) { let a = &items[i]; let slot = Rect::from_min_size(pos2(v.r.left() + (i % cols) as f32 * (s + GRID_GAP), y0 + (i / cols) as f32 * rh), Vec2::splat(s)); let id = Id::unique(("card", page, &a.id));
             if self.m.peek_rect(id).is_some_and(|r| (r.top() - slot.top()).abs() > self.win.height() * 2.0) { self.m.put_rect(id, slot) } let r = self.m.rect(id, slot, FLOW).translate(vec2(0.0, -sy)); let home = !v.old && self.flying.as_ref() == Some(&a.id) && (r.center() + vec2(0.0, sy) - slot.center()).length() > 1.0;
             let e = if home { 1.0 } else { self.m.enter(v.since, (i - a0) / cols * 2 + i % cols) }; let r = r.translate(vec2(0.0, (1.0 - e) * 34.0)); if home { last = Some((a.clone(), r)) } else { self.card(ui, v, page, key, a, r, e) }
         }
-        if let Some((a, r)) = last { self.card(ui, v, page, key, &a, r, 1.0) } items.len().div_ceil(cols) as f32 * rh
+        if let Some((a, r)) = last { self.card(ui, v, page, key, &a, r, 1.0) }
     }
     fn albums(&mut self, ui: &mut Ui, v: &View) {
         let key = (self.sort, self.loved_only, self.lib.albums.len(), self.lib.rev);
         if self.wall_key != key {
             let mut o: Vec<Arc<Album>> = self.lib.albums.iter().filter(|a| !self.loved_only || self.loved(&a.id, a.starred)).cloned().collect(); match self.sort { 0 => o.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.year.cmp(&a.year))), 1 => {} 2 => o.sort_by_cached_key(|a| (a.artist.to_lowercase(), a.year)), _ => o.sort_by(|a, b| b.year.cmp(&a.year).then_with(|| a.name.cmp(&b.name))) } self.wall = Arc::new(o); self.wall_key = key
         }
-        let items = self.wall.clone(); let hgt = self.m.peek_rect(Id::unique("albums-h")).map_or(4000.0, |r| r.height()); let sy = self.scroll(ui, &Page::Albums, v.r, hgt, v.live); let th = self.th; let r = self.heading(ui, v, sy, "Albums", &count(items.len(), "album")); let y = 52.0 - sy;
+        let items = self.wall.clone(); let (cols, _, rh) = grid_layout(v.r.width(), self.cfg.zoom);
+        let hgt = 166.0 + items.len().div_ceil(cols) as f32 * rh + 130.0;
+        let sy = self.scroll(ui, &Page::Albums, v.r, hgt, v.live); let th = self.th; let r = self.heading(ui, v, sy, "Albums", &count(items.len(), "album")); let y = 52.0 - sy;
         let tight = v.r.width() < 1000.0; let (pick, sr) = segmented(ui, &v.p, &mut self.m, &th, Id::unique("sort"), pos2(v.r.right(), y + 18.0), &["Newest", "Title", "Artist", "Year"], self.sort, v.live); if let Some(i) = pick { self.sort = i } let hc = pos2(sr.left() - 36.0, y + 40.0); if round_btn(ui, &v.p, &mut self.m, &th, Id::unique("loved-only"), "Only favourites", hc, 44.0, ic::HEART, 19.0, th.text2, 0.86, Some(self.loved_only), v.live).click { self.loved_only = !self.loved_only }
         if !tight { let zr = Rect::from_min_size(pos2(hc.x - 176.0, y + 20.0), vec2(96.0, 40.0)); if zr.left() > r.right() + 150.0 { icon(&v.p, zr.left_center() - vec2(26.0, 0.0), ic::GRID_FOUR, 18.0, th.text2); icon(&v.p, zr.right_center() + vec2(26.0, 0.0), ic::SQUARE, 18.0, th.text2); let k = (self.cfg.zoom - 120.0) / 180.0; let (z, end) = slider(ui, &v.p, &mut self.m, &th, Id::unique("zoom"), "Cover size", &format!("{:.0}%", k * 100.0), zr, k, v.live); if let Some(z) = z { self.cfg.zoom = 120.0 + z * 180.0 } if end { self.cfg.save() } } }
         if items.is_empty() { text(&v.p, pos2(v.r.left(), 186.0), Align2::LEFT_TOP, if self.loved_only { "No favourite albums yet" } else { "No albums yet" }, 34.0, 820.0, th.text); text(&v.p, pos2(v.r.left(), 234.0), Align2::LEFT_TOP, if self.loved_only { "Open an album and use its heart to keep it here." } else { "Add music to the server and run a scan." }, 16.0, 430.0, th.text2); }
-        let zoom = self.cfg.zoom; let h = self.grid(ui, v, &Page::Albums, "grid", &items, 166.0, sy, zoom); self.m.put_rect(Id::unique("albums-h"), Rect::from_min_size(Pos2::ZERO, vec2(1.0, 166.0 + h + 130.0)));
+        self.grid(ui, v, &Page::Albums, "grid", &items, 166.0, sy, self.cfg.zoom);
     }
 
     // ---- artists: an index you read, not a wall of circles ---------------------------------------
@@ -146,15 +155,65 @@ impl App {
             let s = 230.0; let to = Rect::from_center_size(pos2((q.x + 200.0).max(edge + s * 0.5).min(self.win.right() - 160.0), q.y.clamp(150.0, self.win.bottom() - 200.0)), Vec2::splat(s)); let r = self.m.rect(fid, to, Spec { k: 130.0, c: 17.0 }); let vx = self.m.rect_vx(fid);
             if k > 0.01 && let Some((c, _)) = self.float.clone() { let r = Rect::from_center_size(r.center(), r.size() * (0.8 + 0.2 * k)); mould(&v.p, &th, r.expand(10.0), 28.0, k, 12.0); self.cover(&v.p, &c, Slab { rect: r, radius: 18.0, rot: (vx * 0.00022).clamp(-0.3, 0.3), tilt: Vec2::ZERO }, Size::M, k) } }
     }
-    fn artist(&mut self, ui: &mut Ui, v: &View, page: &Page, id: &str) {
-        let items = self.set(page); let th = self.th;
-        let name = items.first().map(|a| a.artist.clone()).or_else(|| self.lib.artists.iter().find(|a| a.id == id).map(|a| a.name.clone())).unwrap_or_default();
-        let hid = Id::unique(("artist-h", page)); let hgt = self.m.peek_rect(hid).map_or(900.0, |r| r.height()); let sy = self.scroll(ui, page, v.r, hgt, v.live); let e = self.m.enter(v.since, 0);
-        let g = layout(&v.p, &name, 104.0, ((400.0 + 500.0 * e) / 60.0).round() * 60.0, alpha(th.text, e), v.r.width(), 2); let y = 96.0 - sy; v.p.galley(pos2(v.r.left() - 4.0, y), g.clone(), th.text); if !v.old { say(ui, Id::unique("page-title"), Rect::from_min_size(pos2(v.r.left(), y), g.size()), Role::Heading, &name) } let y = y + g.size().y + 14.0; let songs: u32 = items.iter().map(|a| a.songs).sum(); let secs: u32 = items.iter().map(|a| a.secs).sum();
-        text(&v.p, pos2(v.r.left(), y), Align2::LEFT_TOP, &format!("{}, {}, {}", count(items.len(), "album"), count(songs as usize, "song"), span(secs)), 16.0, 430.0, alpha(th.text2, e));
-        let (h, r) = pill_btn(ui, &v.p, &mut self.m, &th, hid.with("p"), pos2(v.r.left(), y + 38.0), ic::PLAY, "Play", true, v.live); let (s, _) = pill_btn(ui, &v.p, &mut self.m, &th, hid.with("s"), pos2(r.right() + 12.0, y + 38.0), ic::SHUFFLE, "Shuffle", false, v.live);
-        if h.click || s.click { let ids: Vec<String> = items.iter().map(|a| a.id.clone()).collect(); let pg = Page::List(format!("*artist {id}")); let mix = s.click; self.pending = Some((pg.clone(), mix)); self.net.go(move |a| Msg::Tracks(pg, ids.iter().map(|i| a.album_songs(i)).collect::<Result<Vec<_>, _>>().map(|v| v.concat()))) }
-        let y0 = y + sy + 128.0; let zoom = self.cfg.zoom.max(200.0); let h = self.grid(ui, v, page, "by", &items, y0, sy, zoom); self.m.put_rect(hid, Rect::from_min_size(Pos2::ZERO, vec2(1.0, y0 + h + 120.0)));
+    fn album_and_songs(&mut self, ui: &mut Ui, v: &View, page: &Page) {
+        let albums = self.set(page);
+        let songs = if v.old { self.lib.tracks.get(page).cloned() } else { self.tracks(page) };
+        let hid = Id::unique(("album-and-songs", page));
+        let (name, songs_known, duration, menu) = match page {
+            Page::Artist(id) => (
+                albums.first().map(|a| a.artist.clone()).or_else(|| self.lib.artists.iter().find(|a| a.id == *id).map(|a| a.name.clone())).unwrap_or_default(),
+                albums.iter().map(|a| a.songs as usize).sum(),
+                Some(albums.iter().map(|a| a.secs).sum()),
+                None,
+            ),
+            Page::Genre(name) => {
+                let genre = self.lib.genres.iter().find(|g| g.name == *name).cloned()
+                    .unwrap_or_else(|| Genre { name: name.clone(), ..Default::default() });
+                (name.clone(), genre.songs as usize, None, Some(Thing::Genre(genre)))
+            }
+            _ => return,
+        };
+        let n = songs.as_ref().map_or(0, |s| s.len());
+        let mut more = format!("{}, {}", count(albums.len(), "album"), count(songs.as_ref().map_or(songs_known, |s| s.len()), "song"));
+        if let Some(secs) = duration { more.push_str(&format!(", {}", span(secs))) }
+        let th = self.th;
+        let e = self.m.enter(v.since, 0);
+        let title = layout(&v.p, &name, 104.0, ((400.0 + 500.0 * e) / 60.0).round() * 60.0, alpha(th.text, e), v.r.width(), 2);
+        let meta_y = 110.0 + title.size().y;
+        let album_y = meta_y + 128.0;
+        let zoom = self.cfg.zoom.max(200.0);
+        let (cols, _, album_h) = grid_layout(v.r.width(), zoom);
+        let songs_heading = album_y + albums.len().div_ceil(cols) as f32 * album_h;
+        let song_y = songs_heading + 49.0;
+        let rh = 64.0;
+        let sy = self.scroll(ui, page, v.r, song_y + n.max(1) as f32 * rh + 130.0, v.live);
+
+        let title_pos = pos2(v.r.left(), 96.0 - sy);
+        v.p.galley(title_pos - vec2(4.0, 0.0), title.clone(), th.text);
+        if !v.old { say(ui, Id::unique("page-title"), Rect::from_min_size(title_pos, title.size()), Role::Heading, &format!("{name}, {more}")) }
+        text(&v.p, pos2(v.r.left(), meta_y - sy), Align2::LEFT_TOP, &more, 16.0, 430.0, alpha(th.text2, e));
+        self.play_row(ui, v, hid, pos2(v.r.left(), meta_y + 38.0 - sy), page.clone(), menu);
+        let album_key = if matches!(page, Page::Artist(_)) { "by" } else { "in" };
+        self.grid(ui, v, page, album_key, &albums, album_y, sy, zoom);
+        let head = text(&v.p, pos2(v.r.left(), songs_heading - sy), Align2::LEFT_TOP, "Songs", 24.0, 780.0, th.text);
+        if !v.old { say(ui, hid.with("songs-heading"), head, Role::Heading, "Songs") }
+
+        let Some(songs) = songs.filter(|s| !s.is_empty()) else {
+            let status = if self.lib.tracks.contains_key(page) { "No songs found" } else { "Loading songs…" };
+            text(&v.p, pos2(v.r.left(), song_y - sy), Align2::LEFT_TOP, status, 16.0, 430.0, th.text2);
+            return;
+        };
+        let area = Rect::from_min_max(pos2(v.r.left() - 12.0, song_y - sy), pos2(v.r.right() + 12.0, song_y + n as f32 * rh - sy));
+        self.glide(ui, v, hid.with("songs"), area, rh, sy);
+        let first = (((sy - song_y) / rh).floor().max(0.0) as usize).saturating_sub(1);
+        let end = (((sy + v.r.height() - song_y) / rh).ceil().max(0.0) as usize + 1).min(n);
+        for (i, s) in songs.iter().enumerate().take(end).skip(first) {
+            let r = Rect::from_min_size(area.left_top() + vec2(0.0, i as f32 * rh), vec2(area.width(), rh));
+            if self.wide_row(ui, v, page, i, i - first, n, s, r, false).click {
+                self.shuffle = false;
+                self.play_all(&songs, i, false);
+            }
+        }
     }
 
     // ---- songs -------------------------------------------------------------------------------------
@@ -162,7 +221,15 @@ impl App {
     fn songs(&mut self, ui: &mut Ui, v: &View) {
         let total: usize = self.lib.albums.iter().map(|a| a.songs as usize).sum(); let n = if self.lib.songs_end { self.lib.song_n } else { self.lib.song_n.max(total) }; let y0 = 162.0; let rh = 64.0; let sy = self.scroll(ui, &Page::Songs, v.r, y0 + n as f32 * rh + 130.0, v.live); let th = self.th; self.heading(ui, v, sy, "Songs", &count(n, "song"));
         let (a0, a1) = ((((sy - y0) / rh).floor().max(0.0) as usize).saturating_sub(1), (((sy + self.win.height() - y0) / rh).ceil().max(0.0) as usize + 1).min(n)); if a1 <= a0 { return } let still = self.scrolls.get(&Page::Songs).is_none_or(|s| s.y.v.abs() < 9000.0);
-        if v.live && still { let (k0, k1) = (a0.saturating_sub(40) / CHUNK, (a1 + 60).min(n - 1) / CHUNK); for k in k0..=k1 { if self.lib.songs_asked.insert(k) { self.net.go(move |a| Msg::Songs(k, a.songs(k * CHUNK, CHUNK))) } } if self.lib.songs.len() > 40 { self.lib.songs.retain(|k, _| k.abs_diff(k0) < 15); self.lib.songs_asked.retain(|k| k.abs_diff(k0) < 15) } }
+        if v.live && still {
+            let (k0, k1) = (a0.saturating_sub(40) / CHUNK, (a1 + 60).min(n - 1) / CHUNK);
+            for k in k0..=k1 {
+                if !self.lib.songs.contains_key(&k) && !self.lib.songs_failed.contains(&k) && self.lib.songs_asked.insert(k) {
+                    self.net.go(move |a| Msg::Songs(k, a.songs(k * CHUNK, CHUNK)))
+                }
+            }
+            if self.lib.songs.len() > 40 { self.lib.songs.retain(|k, _| k.abs_diff(k0) < 15) }
+        }
         self.glide(ui, v, Id::unique("songs"), Rect::from_min_max(pos2(v.r.left() - 12.0, y0 - sy), pos2(v.r.right() + 12.0, y0 - sy + n as f32 * rh)), rh, sy);
         for i in a0..a1 { let r = Rect::from_min_size(pos2(v.r.left() - 12.0, y0 + i as f32 * rh - sy), vec2(v.r.width() + 24.0, rh)); let k = i / CHUNK; let Some(s) = self.lib.songs.get(&k).and_then(|c| c.get(i % CHUNK)).cloned() else { if !self.lib.songs.contains_key(&k) { let c = r.left_center(); mould(&v.p, &th, Rect::from_center_size(c + vec2(34.0, 0.0), Vec2::splat(44.0)), 9.0, -0.6, 3.0); mould(&v.p, &th, Rect::from_min_size(c + vec2(74.0, -7.0), vec2(170.0 + (i * 53 % 160) as f32, 14.0)), 7.0, -0.6, 2.5) } continue };
             if self.wide_row(ui, v, &Page::Songs, i, i - a0, n, &s, r, false).click { let (mut lo, mut hi) = (k, k); while lo > 0 && self.lib.songs.contains_key(&(lo - 1)) { lo -= 1 } while self.lib.songs.contains_key(&(hi + 1)) { hi += 1 } let all: Vec<_> = (lo..=hi).flat_map(|k| self.lib.songs[&k].iter().cloned()).collect(); self.play_all(&all, i - lo * CHUNK, false) } }

@@ -1,5 +1,5 @@
 //! Playback. A dedicated thread owns the output device; tracks stream into an unlinked temp file
-//! (so large FLACs don't sit in memory) and start as soon as enough has arrived. Radio never touches
+//! (so large FLACs don't sit in memory). On-demand downloads finish before playback. Radio never touches
 //! the disk: it is decoded ahead on its own thread, and a stall plays silence instead of blocking.
 use crate::{api::{Api, Song}, store::Level};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded, unbounded};
@@ -15,7 +15,7 @@ use std::{
 };
 
 pub enum Cmd { Load { song: Arc<Song>, play: bool }, Next(Option<Arc<Song>>), Play(bool), Seek(f32), Volume(f32), Tune { fade: f32, level: Level, eq: Option<Gains> }, Stop }
-pub enum Ev { Advanced(String), Ended, Peaks(String, Arc<Vec<f32>>), Failed(String), Title(String, String) }
+pub enum Ev { Advanced(String), Heard(String), Ended, Peaks(String, Arc<Vec<f32>>), Failed(String), Title(String, String) }
 
 const RING: usize = 4096;
 /// Enough data to start playing without waiting for the whole file.
@@ -37,8 +37,12 @@ impl Shared {
 
 #[derive(Default)]
 struct Fill { written: u64, done: bool, len: Option<u64>, error: Option<String> }
-impl Fill { fn ready(&self) -> bool { self.error.is_none() && (self.done || (self.len.is_some_and(|l| self.written > HEAD.min(l / 4)))) } }
-struct Spool { file: File, st: Mutex<Fill>, cv: Condvar, cancel: AtomicBool }
+impl Fill {
+    fn ready(&self, wait_for_download: bool) -> bool {
+        self.error.is_none() && (self.done || (!wait_for_download && self.len.is_some_and(|l| self.written > HEAD.min(l / 4))))
+    }
+}
+struct Spool { file: File, st: Mutex<Fill>, cv: Condvar, cancel: AtomicBool, wait_for_download: bool }
 struct Reader { s: Arc<Spool>, pos: u64 }
 
 #[cfg(unix)] fn read_at(f: &File, b: &mut [u8], at: u64) -> io::Result<usize> { std::os::unix::fs::FileExt::read_at(f, b, at) }
@@ -85,7 +89,7 @@ enum Feed { File(Arc<Spool>), Live(Arc<Live>) }
 struct Track { song: Arc<Song>, feed: Feed, gain: Arc<AtomicU32>, tapped: Arc<AtomicBool>, mp3: bool, hint: String }
 impl Drop for Track { fn drop(&mut self) { match &self.feed { Feed::File(s) => s.cancel.store(true, Relaxed), Feed::Live(l) => l.cancel.store(true, Relaxed) } } }
 impl Track {
-    fn state(&self) -> (bool, Option<String>) { match &self.feed { Feed::File(s) => { let s = s.st.lock().unwrap(); (s.ready(), s.error.clone()) } Feed::Live(l) => (l.fmt.lock().unwrap().is_some() && l.rx.len() > 6, l.error.lock().unwrap().clone()) } }
+    fn state(&self) -> (bool, Option<String>) { match &self.feed { Feed::File(s) => { let st = s.st.lock().unwrap(); (st.ready(s.wait_for_download), st.error.clone()) } Feed::Live(l) => (l.fmt.lock().unwrap().is_some() && l.rx.len() > 6, l.error.lock().unwrap().clone()) } }
     /// Whether second `t` has arrived yet.
     fn has(&self, t: f32) -> bool { match &self.feed { Feed::File(s) => { let s = s.st.lock().unwrap(); s.done || s.len.is_some_and(|l| s.written as f32 > l as f32 * (t / self.song.secs.max(1.0) + 0.02)) } Feed::Live(_) => false } }
 }
@@ -94,11 +98,11 @@ fn fetch(api: Api, song: Arc<Song>, mp3: bool, ev: Sender<Ev>, wake: egui::Conte
     let track = |feed, hint: &str| Track { song: song.clone(), feed, gain: Arc::new(1f32.to_bits().into()), tapped: Arc::new(true.into()), mp3, hint: hint.into() };
     if !song.live.is_empty() { return Ok(track(Feed::Live(tune_in(api, &song, ev, wake)?), "")) }
     let (url, rate) = api.stream(&song, mp3);
-    let spool = Arc::new(Spool { file: temp()?, st: Default::default(), cv: Condvar::new(), cancel: AtomicBool::new(false) });
+    let spool = Arc::new(Spool { file: temp()?, st: Default::default(), cv: Condvar::new(), cancel: AtomicBool::new(false), wait_for_download: api.downloads_on_demand(&song) });
     let (s, g) = (spool.clone(), song.clone()); let hint = if rate.is_some() { "mp3".to_owned() } else { song.suffix.to_ascii_lowercase() }; let kind = hint.clone();
     thread::Builder::new().name("fetch".into()).spawn(move || {
         let run = || -> Result<(), String> {
-            let mut r = api.open(&url)?;
+            let mut r = api.open_stream(&url, s.wait_for_download)?;
             let head = |k: &str| r.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
             let (kind, len) = (head("content-type"), head("content-length"));
             if kind.contains("json") || kind.contains("xml") { return Err(format!("The server refused to stream \"{}\".", g.title)) }
@@ -108,7 +112,9 @@ fn fetch(api: Api, song: Arc<Song>, mp3: bool, ev: Sender<Ev>, wake: egui::Conte
             loop {
                 if s.cancel.load(Relaxed) { return Ok(()) }
                 let n = body.read(&mut buf).map_err(|_| "The connection dropped while streaming.".to_string())?;
-                if n == 0 { return Ok(()) }
+                if n == 0 {
+                    return if s.st.lock().unwrap().written == 0 { Err("The server sent an empty audio stream.".into()) } else { Ok(()) };
+                }
                 out.write_all(&buf[..n]).map_err(|e| format!("Couldn't write the stream cache: {e}"))?;
                 s.st.lock().unwrap().written += n as u64;
                 s.cv.notify_all();
@@ -253,7 +259,7 @@ impl Audio {
 }
 
 /// `rise` runs from 0 to 1 over `over` seconds while this track fades in under the last one.
-struct Current { track: Track, player: Player, live: bool, seek: Option<f32>, rise: f32, over: f32 }
+struct Current { track: Track, player: Player, live: bool, heard: bool, seek: Option<f32>, rise: f32, over: f32 }
 struct Engine {
     api: Api, ctx: egui::Context, silent: bool, sh: Arc<Shared>, ev: Sender<Ev>,
     device: Option<rodio::MixerDeviceSink>, mixer: Option<Mixer>, rate: u32,
@@ -323,18 +329,19 @@ impl Engine {
             Cmd::Seek(t) => if let Some(c) = self.cur.as_mut().filter(|c| c.track.song.live.is_empty()) { c.seek = Some(t); self.sh.pos.store(t.to_bits(), Relaxed) },
             Cmd::Volume(v) => { self.vol = v; if let Some(c) = &self.cur { c.player.set_volume(v * curve(c.rise)) } }
             Cmd::Tune { fade, level, eq } => { self.fade = fade; self.level = level; let eq = eq.filter(|g| !flat(g)); if eq != self.eq { self.eq = eq; self.shape() } for t in self.cur.iter().map(|c| &c.track).chain(&self.next).chain(&self.joined) { t.gain.store(self.gain(&t.song).to_bits(), Relaxed) } }
-            Cmd::Stop => { self.cur = None; self.next = None; self.joined = None; self.parked = None; self.fading.clear(); self.want = false; self.mixer = None; self.device = None; self.sh.pos.store(0, Relaxed) }
+            Cmd::Stop => { self.cur = None; self.next = None; self.joined = None; self.parked = None; self.fading.clear(); self.want = false; self.mixer = None; self.device = None; self.sh.pos.store(0, Relaxed); self.sh.buffering.store(false, Relaxed) }
         }
     }
     fn load(&mut self, track: Track) {
         let player = Player::connect_new(self.mixer.as_ref().unwrap()); player.set_volume(self.vol); if !self.want { player.pause() }
-        self.sh.pos.store(0, Relaxed); self.sh.buffering.store(true, Relaxed); self.cur = Some(Current { track, player, live: false, seek: None, rise: 1.0, over: 1.0 });
+        self.sh.pos.store(0, Relaxed); self.sh.buffering.store(true, Relaxed); self.cur = Some(Current { track, player, live: false, heard: false, seek: None, rise: 1.0, over: 1.0 });
     }
 
     fn tick(&mut self) {
         let Some(mut c) = self.cur.take() else { return }; let air = !c.track.song.live.is_empty();
         if !c.live {
-            let (ready, err) = c.track.state(); if let Some(e) = err { return self.give_up(e) }
+            let (ready, error) = c.track.state();
+            if let Some(e) = error { return self.give_up(e) }
             if ready {
                 match self.source(&c.track) {
                     Ok(s) => { c.player.append(s); c.live = true; self.sh.buffering.store(false, Relaxed); self.ctx.request_repaint() }
@@ -343,7 +350,7 @@ impl Engine {
                     Err(e) => return self.give_up(e),
                 }
             }
-        }
+        } else if !air && let Some(e) = c.track.state().1 { return self.give_up(e) }
         if c.live {
             if let Some(t) = c.seek {
                 // Only jump to parts that have already arrived; until then the seek stays pending.
@@ -359,18 +366,30 @@ impl Engine {
                     match self.source(&n) {
                         Ok(s) if blend => {
                             let player = Player::connect_new(self.mixer.as_ref().unwrap()); player.set_volume(0.0); player.append(s); c.track.tapped.store(false, Relaxed); self.fading.push((c.player, c.rise, over)); let id = n.song.id.clone();
-                            self.sh.pos.store(0, Relaxed); self.cur = Some(Current { track: n, player, live: true, seek: None, rise: 0.0, over }); return self.tell(Ev::Advanced(id))
+                            self.sh.pos.store(0, Relaxed); self.cur = Some(Current { track: n, player, live: true, heard: false, seek: None, rise: 0.0, over }); return self.tell(Ev::Advanced(id))
                         }
                         Ok(s) => { c.player.append(s); self.joined = Some(n) }
                         Err(_) if !n.mp3 => self.next = self.get(n.song.clone(), true).ok(),
-                        Err(e) => self.tell(Ev::Failed(e)),
+                        Err(e) => {
+                            // A bad prefetched song should fail only when it reaches the front of the queue.
+                            if let Feed::File(s) = &n.feed { s.st.lock().unwrap().error = Some(e) }
+                            self.next = Some(n);
+                        }
                     }
                 }
             }
             if self.joined.is_some() && c.player.len() <= 1 {
                 c.track = self.joined.take().unwrap();
+                c.heard = false;
+                self.sh.pos.store(0, Relaxed);
                 self.tell(Ev::Advanced(c.track.song.id.clone()));
-            } else if c.player.empty() { self.want = false; let why = c.track.state().1.filter(|_| air); return self.tell(why.map_or(Ev::Ended, Ev::Failed)) }
+            } else {
+                if !air && !c.heard && !c.player.get_pos().is_zero() {
+                    c.heard = true;
+                    self.tell(Ev::Heard(c.track.song.id.clone()));
+                }
+                if c.player.empty() { self.want = false; let why = c.track.state().1.filter(|_| air); return self.tell(why.map_or(Ev::Ended, Ev::Failed)) }
+            }
         }
         self.cur = Some(c);
     }
@@ -444,6 +463,79 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::{io::{BufRead, BufReader}, net::TcpListener};
+
+    fn wait_for(mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            assert!(Instant::now() < deadline, "timed out waiting for audio download");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn on_demand_audio_waits_for_the_whole_response() {
+        // Eight seconds of mono 16-bit PCM, with enough data in the first half to start a regular stream.
+        let samples = 44_100 * 8u32;
+        let bytes = samples * 2;
+        let mut wav = Vec::new();
+        wav.extend(b"RIFF");
+        wav.extend((36 + bytes).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(44_100u32.to_le_bytes());
+        wav.extend(88_200u32.to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(bytes.to_le_bytes());
+        wav.resize(44 + bytes as usize, 0);
+
+        for (id, finish, early) in [
+            ("ext-deezer-song-42", true, false),
+            ("ext-deezer-42", false, false),
+            ("local-42", true, true),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let server = crate::store::Server { base: format!("http://{}", listener.local_addr().unwrap()), ..Default::default() };
+            let (send_rest, wait) = bounded(1);
+            let half = wav.len() / 2;
+            let wav = wav.clone();
+            let peer = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut request = BufReader::new(&mut stream).lines();
+                assert!(request.next().unwrap().unwrap().starts_with("GET /rest/stream?"));
+                for line in request { if line.unwrap().is_empty() { break } }
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", wav.len()).unwrap();
+                stream.write_all(&wav[..half]).unwrap();
+                if wait.recv_timeout(Duration::from_secs(5)).is_ok() && finish {
+                    stream.write_all(&wav[half..]).unwrap();
+                }
+            });
+            let api = Api::new(server, "test".into(), Arc::default());
+            let song = Arc::new(Song { id: id.into(), suffix: "wav".into(), secs: 8.0, ..Default::default() });
+            let (ev, _events) = unbounded();
+            let track = fetch(api, song.clone(), false, ev, egui::Context::default()).unwrap();
+            let Feed::File(spool) = &track.feed else { panic!("expected a file download") };
+            wait_for(|| spool.st.lock().unwrap().written >= half as u64);
+            assert_eq!(track.state(), (early, None));
+            send_rest.send(()).unwrap();
+            peer.join().unwrap();
+            wait_for(|| spool.st.lock().unwrap().done);
+            let (ready, error) = track.state();
+            assert_eq!(ready, finish);
+            if finish {
+                assert_eq!(open(spool, &song, "wav").unwrap().count(), samples as usize);
+            } else {
+                assert_eq!(error.as_deref(), Some("The connection dropped while streaming."));
+            }
+        }
+    }
+
     #[test]
     fn reads_station_files_and_titles() {
         assert_eq!(super::station_file("#EXTM3U\n#EXTINF:-1,Radio\nhttp://a/b").as_deref(), Some("http://a/b")); assert_eq!(super::station_file("[playlist]\nFile1=https://c/d\nTitle1=x").as_deref(), Some("https://c/d")); assert_eq!(super::station_file("nothing"), None);

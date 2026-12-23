@@ -29,11 +29,6 @@ impl App {
             if h.alt { self.open_menu(h.at.filter(|_| h.over).unwrap_or(r.center()), Thing::Genre(g.clone())) } if h.click { self.go(page, None) }
         } }
     }
-    pub fn genre(&mut self, ui: &mut Ui, v: &View, page: &Page, name: &str) {
-        let items = self.set(page); let th = self.th; let hid = Id::unique(("genre-h", page)); let hgt = self.m.peek_rect(hid).map_or(900.0, |r| r.height()); let sy = self.scroll(ui, page, v.r, hgt, v.live); let e = self.m.enter(v.since, 0); let g = self.lib.genres.iter().find(|g| g.name == name).cloned().unwrap_or_else(|| crate::api::Genre { name: name.into(), ..Default::default() });
-        let t = layout(&v.p, name, 104.0, ((400.0 + 500.0 * e) / 60.0).round() * 60.0, alpha(th.text, e), v.r.width(), 2); let y = 96.0 - sy; v.p.galley(pos2(v.r.left() - 4.0, y), t.clone(), th.text); let more = format!("{}, {}", count(items.len(), "album"), count(g.songs as usize, "song")); if !v.old { say(ui, Id::unique("page-title"), Rect::from_min_size(pos2(v.r.left(), y), t.size()), Role::Heading, &format!("{name}, {more}")) } let y = y + t.size().y + 14.0; text(&v.p, pos2(v.r.left(), y), Align2::LEFT_TOP, &more, 16.0, 430.0, alpha(th.text2, e));
-        self.play_row(ui, v, hid, pos2(v.r.left(), y + 38.0), page.clone(), Some(Thing::Genre(g))); let y0 = y + sy + 128.0; let zoom = self.cfg.zoom.max(200.0); let h = self.grid(ui, v, page, "in", &items, y0, sy, zoom); self.m.put_rect(hid, Rect::from_min_size(Pos2::ZERO, vec2(1.0, y0 + h + 120.0)));
-    }
     /// Play, shuffle and more, for any page that holds songs.
     pub fn play_row(&mut self, ui: &Ui, v: &View, id: Id, at: Pos2, page: Page, more: Option<Thing>) -> f32 {
         let th = self.th; let (h, r) = pill_btn(ui, &v.p, &mut self.m, &th, id.with("p"), at, ic::PLAY, "Play", true, v.live); // In a narrow window Shuffle is only in the menu, where it always is as well.

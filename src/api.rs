@@ -102,6 +102,17 @@ impl Api {
         match body { Some(b) => self.agent.run(r.body(b).map_err(bad)?), None => self.agent.run(r.body(()).map_err(bad)?) }.map_err(friendly).and_then(settle)
     }
     pub fn open(&self, url: &str) -> R<ureq::http::Response<ureq::Body>> { self.send("GET", url, &[], None) }
+    /// Octo-Fiesta's external IDs can trigger a provider download before it sends any audio.
+    pub fn downloads_on_demand(&self, song: &Song) -> bool {
+        !self.jf() && song.id.strip_prefix("ext-").is_some_and(|id| id.split_once('-').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty()))
+    }
+    pub fn open_stream(&self, url: &str, downloads_on_demand: bool) -> R<ureq::http::Response<ureq::Body>> {
+        if !downloads_on_demand { return self.open(url) }
+        self.agent.get(url).config()
+            .timeout_recv_response(Some(Duration::from_secs(180)))
+            .timeout_recv_body(Some(Duration::from_secs(600)))
+            .build().call().map_err(friendly).and_then(settle)
+    }
     fn read(&self, r: R<ureq::http::Response<ureq::Body>>) -> R<Value> {
         let body = r?.body_mut().with_config().limit(256 << 20).read_to_vec().map_err(friendly)?; let v: Value = serde_json::from_slice(&body).map_err(|_| "That address answered, but not like a Subsonic server.".to_string())?;
         let v = &v["subsonic-response"]; if v["status"] == "ok" { return Ok(v.clone()) }
@@ -121,7 +132,17 @@ impl Api {
     /// `None` means the artists should be read off the albums, which is all Jellyfin needs.
     pub fn artists(&self) -> R<Option<Vec<Artist>>> { if self.jf() { return Ok(None) } Ok(Some(list(&self.get("getArtists", "")?["artists"], "index").flat_map(|i| list(i, "artist").map(artist)).filter(|a| a.albums > 0).collect())) }
     pub fn genres(&self) -> R<Option<Vec<Genre>>> { if self.jf() { return Ok(None) } Ok(Some(list(&self.get("getGenres", "")?["genres"], "genre").map(|v| Genre { name: s(v, "value"), albums: n(v, "albumCount"), songs: n(v, "songCount") }).filter(|g| !g.name.is_empty() && g.songs > 0).collect())) }
-    pub fn genre_songs(&self, name: &str, k: u32) -> R<Vec<Arc<Song>>> { if self.jf() { return jellyfin::genre_songs(self, name, k) } Ok(list(&self.get("getSongsByGenre", &format!("&genre={}&count={k}", enc(name)))?["songsByGenre"], "song").map(song).collect()) }
+    pub fn genre_songs(&self, name: &str, k: u32) -> R<Vec<Arc<Song>>> {
+        if self.jf() { return jellyfin::genre_songs(self, name, k) }
+        self.genre_page(name, 0, k)
+    }
+    fn genre_page(&self, name: &str, offset: usize, count: u32) -> R<Vec<Arc<Song>>> {
+        Ok(list(&self.get("getSongsByGenre", &format!("&genre={}&count={count}&offset={offset}", enc(name)))?["songsByGenre"], "song").map(song).collect())
+    }
+    pub fn all_genre_songs(&self, name: &str) -> R<Vec<Arc<Song>>> {
+        if self.jf() { return jellyfin::all_genre_songs(self, name) }
+        collect_songs(|offset, count| self.genre_page(name, offset, count))
+    }
     pub fn starred(&self) -> R<Vec<Arc<Song>>> { if self.jf() { return jellyfin::starred(self) } Ok(list(&self.get("getStarred2", "")?["starred2"], "song").map(song).collect()) }
     pub fn random(&self, k: u32) -> R<Vec<Arc<Song>>> { if self.jf() { return jellyfin::random(self, k) } Ok(list(&self.get("getRandomSongs", &format!("&size={k}"))?["randomSongs"], "song").map(song).collect()) }
     pub fn songs(&self, offset: usize, k: usize) -> R<Vec<Arc<Song>>> { if self.jf() { return jellyfin::songs(self, offset, k) } Ok(list(&self.get("search3", &format!("&query=&artistCount=0&albumCount=0&songCount={k}&songOffset={offset}"))?["searchResult3"], "song").map(song).collect()) }
@@ -187,6 +208,20 @@ impl Api {
         let mut go = || -> std::io::Result<()> { let mut f = std::fs::File::create(&part)?; std::io::copy(&mut r.body_mut().as_reader(), &mut f)?; f.flush()?; std::fs::rename(&part, &to) }; if let Err(e) = go() { let _ = std::fs::remove_file(&part); return Err(disk(e)) } Ok(to)
     }
 }
+
+/// A server may repeat a page if it ignores offsets. Stop once a page adds no songs.
+pub(crate) fn collect_songs(mut page: impl FnMut(usize, u32) -> R<Vec<Arc<Song>>>) -> R<Vec<Arc<Song>>> {
+    const COUNT: u32 = 500;
+    let (mut songs, mut seen, mut offset) = (Vec::new(), std::collections::HashSet::new(), 0);
+    loop {
+        let rows = page(offset, COUNT)?;
+        let count = rows.len();
+        let before = songs.len();
+        songs.extend(rows.into_iter().filter(|song| seen.insert(song.id.clone())));
+        if count < COUNT as usize || songs.len() == before { return Ok(songs) }
+        offset += count;
+    }
+}
 fn many(k: &str, ids: &[String]) -> String { ids.iter().map(|i| format!("&{k}={}", enc(i))).collect() }
 
 
@@ -215,6 +250,21 @@ pub fn friendly(e: ureq::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn collects_a_genre_past_the_first_page() {
+        let get = |i| Arc::new(Song { id: format!("song-{i}"), ..Default::default() });
+        let songs = collect_songs(|offset, size| Ok((offset..(offset + size as usize).min(501)).map(get).collect())).unwrap();
+        assert_eq!(songs.len(), 501);
+        assert_eq!(songs[500].id, "song-500");
+        let page = (0..500).map(get).collect::<Vec<_>>();
+        let mut trips = 0;
+        let songs = collect_songs(|_, _| {
+            trips += 1;
+            assert!(trips <= 2);
+            Ok(page.clone())
+        }).unwrap();
+        assert_eq!(songs.len(), 500);
+    }
     #[test]
     fn plain_http_only_at_home() { for h in ["localhost:4533", "192.168.1.4", "10.0.0.2:80/music", "nas", "music.local", "172.20.1.1", "100.101.1.2"] { assert!(at_home(h), "{h}") } for h in ["music.example.com", "8.8.8.8", "172.32.0.1", "192.169.1.1", "local.example.org:4533"] { assert!(!at_home(h), "{h}") } }
     /// A server that answers each request with whatever `say` returns for its first line.

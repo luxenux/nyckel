@@ -12,7 +12,7 @@ pub const CHUNK: usize = 200;
 
 type Res<T> = Result<T, String>;
 pub enum Msg {
-    In(Res<Api>), Albums(Res<Vec<Arc<Album>>>), Artists(Res<Option<Vec<Artist>>>), Genres(Res<Option<Vec<Genre>>>), Stations(Res<Vec<Station>>), Playlists(Res<Vec<Playlist>>), Newest(Vec<String>), Recent(Vec<String>), Random(Vec<Arc<Song>>), Tracks(Page, Res<Vec<Arc<Song>>>), Songs(usize, Res<Vec<Arc<Song>>>), Found(String, Res<Found>), Lyrics(String, Lyrics), Done(Res<()>),
+    In(Res<Api>), Albums(Res<Vec<Arc<Album>>>), Artists(Res<Option<Vec<Artist>>>), Genres(Res<Option<Vec<Genre>>>), Stations(Res<Vec<Station>>), Playlists(Res<Vec<Playlist>>), Newest(Vec<String>), Recent(Res<Vec<String>>), Random(Vec<Arc<Song>>), Tracks(Page, Res<Vec<Arc<Song>>>), Songs(usize, Res<Vec<Arc<Song>>>), Found(String, Res<Found>), Lyrics(String, Lyrics), Done(Res<()>),
     /// Something finished that is worth a line on screen.
     Said(Res<String>),
     /// Songs to start playing.
@@ -42,6 +42,9 @@ impl Net {
 
 #[derive(Default)]
 pub struct Lib {
+    recent_here: Vec<Arc<Album>>,
+    seen_pages: HashSet<Page>,
+    pub songs_failed: HashSet<usize>,
     pub ready: bool, pub error: Option<String>, pub albums: Vec<Arc<Album>>, pub by_id: HashMap<String, usize>, pub by_artist: HashMap<String, Vec<u32>>, pub sets: HashMap<Page, Arc<Vec<Arc<Album>>>>, pub genre_art: HashMap<String, String>, pub artists: Vec<Artist>, pub genres: Vec<Genre>, pub stations: Vec<Station>, pub stations_in: bool, pub playlists: Vec<Playlist>, pub newest: Vec<String>, pub recent: Vec<String>, pub random: Arc<Vec<Arc<Song>>>, pub tracks: HashMap<Page, Arc<Vec<Arc<Song>>>>,
     pub songs: HashMap<usize, Vec<Arc<Song>>>, pub songs_asked: HashSet<usize>, pub song_n: usize, pub songs_end: bool, pub stars: HashMap<String, bool>, pub ratings: HashMap<String, u8>, pub asked: HashSet<Page>, pub rev: usize, own_artists: bool, own_genres: bool,
 }
@@ -93,7 +96,7 @@ impl App {
     pub fn tune(&mut self) { self.audio.send(Cmd::Tune { fade: self.cfg.fade, level: self.cfg.level, eq: self.cfg.eq_on.then_some(self.cfg.eq) }); self.audio.send(Cmd::Volume(volume(self.cfg.volume))); self.kbps.store(self.cfg.kbps, Relaxed) }
     /// Starts using an account: fresh threads, its library, and the queue it was left with.
     fn connect(&mut self, api: Api) {
-        let key = api.server.key(); self.net = Net::new(api.clone(), self.ctx.clone()); self.covers = Covers::new(api.clone(), self.ctx.clone()); self.audio = Audio::start(api, self.ctx.clone(), self.silent, self.sh.clone()); self.tune(); self.refresh();
+        let key = api.server.key(); self.net = Net::new(api.clone(), self.ctx.clone()); self.covers = Covers::new(api.clone(), self.ctx.clone()); self.audio = Audio::start(api, self.ctx.clone(), self.silent, self.sh.clone()); self.tune(); self.lib.recent_here.clear(); self.refresh();
         let s = Session::load(&key); self.queue = s.songs.iter().map(|s| self.item(s)).collect(); self.qi = s.at; self.cued = if self.queue.is_empty() { None } else { Some(s.pos) }; self.signed_in = true; self.look_up(); if !self.queue.is_empty() { self.tracks(&Page::List(STARRED.into())); }
     }
     /// A saved queue can be days old. Brings its hearts and ratings in line with songs the server just sent.
@@ -124,11 +127,13 @@ impl App {
 
     // ---- library -------------------------------------------------------------------------------
     pub fn refresh(&mut self) {
-        self.lib = Lib::default(); self.wall_key.0 = 9;
+        let recent_here = std::mem::take(&mut self.lib.recent_here);
+        self.lib = Lib { recent_here, ..Default::default() }; self.wall_key.0 = 9;
         self.net.go(|a| Msg::Albums(a.all_albums())); self.net.go(|a| Msg::Newest(a.album_ids("newest", 24).unwrap_or_default()));
-        self.net.go(|a| Msg::Recent(a.album_ids("recent", 16).unwrap_or_default())); self.net.go(|a| Msg::Random(a.random(24).unwrap_or_default()));
+        self.refresh_recent(); self.net.go(|a| Msg::Random(a.random(24).unwrap_or_default()));
         self.net.go(|a| Msg::Artists(a.artists())); self.net.go(|a| Msg::Playlists(a.playlists())); self.net.go(|a| Msg::Genres(a.genres())); if self.has_radio() { self.net.go(|a| Msg::Stations(a.stations())) }
     }
+    fn refresh_recent(&mut self) { self.net.go(|a| Msg::Recent(a.album_ids("recent", 16))) }
     pub fn jellyfin(&self) -> bool { self.net.api.server.kind == Kind::Jellyfin }
     pub fn has_radio(&self) -> bool { !self.jellyfin() }
     /// Indexes the albums, and works out artists and genres from them where the server leaves that to us.
@@ -144,7 +149,27 @@ impl App {
     }
     pub fn tracks(&mut self, page: &Page) -> Option<Arc<Vec<Arc<Song>>>> {
         if let Some(t) = self.lib.tracks.get(page) { return Some(t.clone()) }
-        if self.lib.asked.insert(page.clone()) { let g = page.clone(); self.net.go(move |a| { let r = match &g { Page::Album(i) => a.album_songs(i), Page::List(i) if i == STARRED => a.starred(), Page::List(i) => a.playlist_songs(i), Page::Genre(g) => a.genre_songs(g, 500), _ => Ok(vec![]) }; Msg::Tracks(g, r) }) }
+        if self.lib.asked.insert(page.clone()) {
+            let artist_albums = match page {
+                Page::Artist(id) => self.albums_by(id).map(|a| a.id.clone()).collect::<Vec<_>>(),
+                _ => Vec::new(),
+            };
+            let page = page.clone();
+            self.net.go(move |a| {
+                let r = match &page {
+                    Page::Album(id) => a.album_songs(id),
+                    Page::List(id) if id == STARRED => a.starred(),
+                    Page::List(id) => a.playlist_songs(id),
+                    Page::Genre(genre) => a.all_genre_songs(genre),
+                    Page::Artist(_) => {
+                        let mut songs = Vec::new();
+                        artist_albums.iter().try_for_each(|id| a.album_songs(id).map(|album| songs.extend(album))).map(|()| songs)
+                    }
+                    _ => Ok(vec![]),
+                };
+                Msg::Tracks(page, r)
+            });
+        }
         None
     }
     fn forget(&mut self, p: &Page) { self.lib.tracks.remove(p); self.lib.asked.remove(p); }
@@ -161,14 +186,20 @@ impl App {
                 Msg::Albums(Err(e)) => self.lib.error = Some(e),
                 Msg::Artists(r) => match r { Ok(Some(v)) => self.lib.artists = v, Ok(None) => { self.lib.own_artists = true; self.index() } Err(e) => self.note(e) }, Msg::Genres(r) => match r { Ok(Some(v)) => { self.lib.genres = v; self.index() } Ok(None) => { self.lib.own_genres = true; self.index() } Err(e) => self.note(e) },
                 Msg::Playlists(r) => match r { Ok(v) => self.lib.playlists = v, Err(e) => self.note(e) }, Msg::Stations(r) => { self.lib.stations_in = true; match r { Ok(v) => self.lib.stations = v, Err(e) => self.note(e) } }
-                Msg::Newest(v) => self.lib.newest = v, Msg::Recent(v) => self.lib.recent = v, Msg::Random(v) => self.lib.random = Arc::new(v),
+                Msg::Newest(v) => self.lib.newest = v, Msg::Recent(Ok(v)) => self.lib.recent = v, Msg::Recent(Err(_)) => {}, Msg::Random(v) => self.lib.random = Arc::new(v),
                 Msg::Tracks(p, Ok(mut v)) => {
                     // Every place in a playlist needs a name of its own, so rows can be told apart while they move.
                     if matches!(p, Page::List(_)) { for (i, s) in v.iter_mut().enumerate() { if s.entry.is_empty() { Arc::make_mut(s).entry = format!("at{i}") } } }
                     self.freshen(&v, p == Page::List(STARRED.into())); let v = Arc::new(v); self.lib.tracks.insert(p.clone(), v.clone()); if self.pending.as_ref().is_some_and(|q| q.0 == p) { let mix = self.pending.take().unwrap().1; if !mix { self.shuffle = false } self.play_all(&v, 0, mix) }
                 }
                 Msg::Tracks(p, Err(e)) => { self.lib.asked.remove(&p); self.lib.tracks.insert(p, Arc::default()); self.note(e) }
-                Msg::Songs(k, r) => match r { Ok(v) => { let end = k * CHUNK + v.len(); if v.len() < CHUNK { self.lib.song_n = if self.lib.songs_end { self.lib.song_n.min(end) } else { end }; self.lib.songs_end = true } else if !self.lib.songs_end { self.lib.song_n = self.lib.song_n.max(end + 1) } self.lib.songs.insert(k, v); } Err(e) => self.note(e) },
+                Msg::Songs(k, r) => {
+                    self.lib.songs_asked.remove(&k);
+                    match r {
+                        Ok(v) => { let end = k * CHUNK + v.len(); if v.len() < CHUNK { self.lib.song_n = if self.lib.songs_end { self.lib.song_n.min(end) } else { end }; self.lib.songs_end = true } else if !self.lib.songs_end { self.lib.song_n = self.lib.song_n.max(end + 1) } self.lib.songs.insert(k, v); }
+                        Err(e) => { self.lib.songs_failed.insert(k); self.note(e) }
+                    }
+                }
                 Msg::Found(q, r) => if q == self.search.sent { match r { Ok(f) => { self.search.res = f; self.search.sel = 0 } Err(e) => self.note(e) } },
                 Msg::Lyrics(id, l) => if self.song().is_some_and(|s| s.id == id) { self.lyrics = Some((id, Arc::new(l))) }, Msg::Done(Ok(())) => {} Msg::Done(Err(e)) => self.note(e), Msg::Said(r) => self.note(r.unwrap_or_else(|e| e)),
                 Msg::Mix(r) => match r { Ok(v) => { self.shuffle = false; self.play_all(&v, 0, false) } Err(e) => self.note(e) }, Msg::Line(r, next) => match r { Ok(v) => self.enqueue_all(&v, next), Err(e) => self.note(e) }, Msg::Pick(r, what) => match r { Ok(v) => self.pick_list(v.iter().map(|s| s.id.clone()).collect(), what), Err(e) => self.note(e) },
@@ -177,13 +208,20 @@ impl App {
         }
         while let Ok(e) = self.audio.rx.try_recv() { match e {
             audio::Ev::Advanced(id) => { self.nexted = None; if let Some(i) = self.next_index(false) { self.qi = i } if self.song().is_some_and(|s| s.id != id) && let Some(i) = self.queue.iter().position(|q| q.song.id == id) { self.qi = i } self.started() }
+            audio::Ev::Heard(id) => self.heard_song(id),
             audio::Ev::Ended => { self.nexted = None; if self.sleep == Some(Sleep::Song) { self.sleep = None; self.playing = false; self.cued = Some(0.0); if self.qi + 1 < self.queue.len() { self.qi += 1 } } else { match self.next_index(false) { Some(i) => self.start(i), None => { self.playing = false; self.cued = Some(0.0) } } } }
             audio::Ev::Peaks(id, p) => { if self.peaks.len() > 12 { let keep: HashSet<_> = self.song().map(|s| s.id.clone()).into_iter().collect(); self.peaks.retain(|k, _| keep.contains(k)) } self.peaks.insert(id, (p, self.now)); }
             audio::Ev::Title(id, t) => self.on_air = Some((id, t)),
             audio::Ev::Failed(m) => { self.playing = false; self.cued = Some(self.at()); self.note(m) }
         } }
     }
-    pub fn album(&self, id: &str) -> Option<Arc<Album>> { self.lib.by_id.get(id).map(|&i| self.lib.albums[i].clone()) }
+    pub fn album(&self, id: &str) -> Option<Arc<Album>> { self.lib.by_id.get(id).map(|&i| self.lib.albums[i].clone()).or_else(|| self.lib.recent_here.iter().find(|a| a.id == id).cloned()) }
+    pub fn recently_played(&self) -> Vec<Arc<Album>> {
+        // Include this session's plays immediately, even if the server is still indexing them.
+        let mut seen = HashSet::new();
+        self.lib.recent_here.iter().map(|a| &a.id).chain(&self.lib.recent)
+            .filter(|id| seen.insert(*id)).filter_map(|id| self.album(id)).take(16).collect()
+    }
     pub fn resolve(&self, v: &[String]) -> Vec<Arc<Album>> { v.iter().filter_map(|a| self.album(a)).collect() }
     /// An artist's albums, newest first.
     pub fn albums_by(&self, id: &str) -> impl Iterator<Item = &Arc<Album>> { self.lib.by_artist.get(id).into_iter().flatten().map(|&i| &self.lib.albums[i as usize]) }
@@ -210,7 +248,18 @@ impl App {
 
     // ---- navigation ----------------------------------------------------------------------------
     pub fn page(&self) -> Page { self.stack.last().cloned().unwrap_or(Page::Home) }
-    fn turn(&mut self, old: Page) { let l = &mut self.lib; l.songs_asked.retain(|k| l.songs.contains_key(k)); self.moving = None; self.prev = Some((old, self.since, self.now)); self.since = self.now; self.float = None; self.flow += 1.6 }
+    fn turn(&mut self, old: Page) {
+        let page = self.page();
+        if self.lib.ready { self.lib.seen_pages.insert(old.clone()); }
+        let seen = self.lib.seen_pages.contains(&page);
+        self.lib.songs_failed.clear();
+        self.moving = None;
+        self.float = None;
+        self.prev = (!seen && !self.m.reduce).then_some((old, self.since, self.now));
+        self.since = if seen { self.now - 2.0 } else { self.now };
+        self.flow += 1.6;
+        if page == Page::Home { self.refresh_recent() }
+    }
     pub fn root(&mut self, p: Page) { let old = self.page(); self.stage = false; if old == p { if let Some(s) = self.scrolls.get_mut(&p) { s.to = 0.0 } return } self.flying = None; self.stack = vec![p]; self.turn(old) }
     pub fn go(&mut self, p: Page, from: Option<(String, Rect)>) {
         let old = self.page(); self.stage = false; if old == p { return }
@@ -244,8 +293,24 @@ impl App {
     fn rand(&mut self) -> f32 { self.uid = self.uid.wrapping_add(1); let mut x = self.uid.wrapping_mul(0x9E3779B97F4A7C15) ^ self.now.to_bits(); x ^= x >> 31; x = x.wrapping_mul(0xBF58476D1CE4E5B9); x ^= x >> 29; (x % 100_000) as f32 / 100_000.0 }
     pub fn start(&mut self, i: usize) { self.qi = i; let Some(song) = self.song() else { return }; self.playing = true; self.nexted = None; self.cued = None; self.audio.send(Cmd::Load { song, play: true }); self.started() }
     fn started(&mut self) {
-        self.told = None; self.scrub = None; self.dirty = true; self.beat = Instant::now(); let old = self.heard.take(); let new = self.song().filter(|s| s.live.is_empty()).map(|s| s.id.clone()); self.heard = new.clone().map(|i| (i, 0.0));
-        if old.is_some() || new.is_some() { self.net.edit(move |a| { if let Some((id, at)) = old { let _ = a.stopped(&id, at); } Msg::Done(new.map_or(Ok(()), |id| a.playing(&id))) }) } self.look_up();
+        self.told = None; self.scrub = None; self.dirty = true; self.beat = Instant::now();
+        if let Some((id, at)) = self.heard.take() {
+            self.net.edit(move |a| { let _ = a.stopped(&id, at); Msg::Done(Ok(())) })
+        }
+        self.look_up();
+    }
+    fn heard_song(&mut self, id: String) {
+        let Some(song) = self.song().filter(|s| s.id == id) else { return };
+        self.heard = Some((id.clone(), 0.0));
+        self.net.edit(move |a| Msg::Done(a.playing(&id)));
+        if song.album_id.is_empty() { return }
+        let album = self.album(&song.album_id).unwrap_or_else(|| Arc::new(Album {
+            id: song.album_id.clone(), name: song.album.clone(), artist: song.artist.clone(),
+            artist_id: song.artist_id.clone(), cover: song.cover.clone(), ..Default::default()
+        }));
+        self.lib.recent_here.retain(|a| a.id != album.id);
+        self.lib.recent_here.insert(0, album);
+        self.lib.recent_here.truncate(16);
     }
     /// Fetches the current song's lyrics: the server's own first, then lrclib.net if that is switched on
     /// and it has better timing.
@@ -287,7 +352,7 @@ impl App {
         // "Nothing" has to be said too, or a song that was already lined up would still play.
         let nid = Some(nx.as_ref().map(|s| s.id.clone()).unwrap_or_default());
         if self.playing && self.nexted != nid && (pos > 8.0 || s.secs - pos < 40.0) { self.nexted = nid; self.audio.send(Cmd::Next(nx)) }
-        if self.playing && self.told.is_none() && s.secs > 20.0 && pos > (s.secs * 0.5).min(240.0) { self.told = Some(s.id.clone()); let id = s.id.clone(); self.net.edit(move |a| Msg::Done(a.played(&id))) }
+        if self.playing && self.heard.is_some() && self.told.is_none() && s.secs > 20.0 && pos > (s.secs * 0.5).min(240.0) { self.told = Some(s.id.clone()); let id = s.id.clone(); self.net.edit(move |a| Msg::Done(a.played(&id))) }
         if self.playing && self.beat.elapsed().as_secs() >= 10 { self.report() }
     }
     /// Listens to the desktop's media controls and keeps them up to date.
@@ -303,7 +368,11 @@ impl App {
         }
         let mut n = Now { shuffle: self.shuffle, repeat: self.repeat, volume: self.cfg.volume, playing: self.playing, ..Default::default() };
         if let Some(q) = self.queue.get(self.qi).filter(|_| !self.welcome || self.signed_in) {
-            let s = &q.song; let art = self.art(s); let file = store::cover_path(&self.net.api.server.key(), &art, Size::M as u32); let air = self.on_air.as_ref().filter(|a| a.0 == s.id && !a.1.is_empty()); n.uid = q.uid; n.secs = if s.live.is_empty() { s.secs } else { 0.0 }; n.track = s.track; n.next = self.next_index(true).is_some(); n.prev = true; n.album = s.album.clone(); n.art = Some(file).filter(|_| !art.is_empty()).filter(|f| f.exists());
+            let s = &q.song; let art = self.art(s); let air = self.on_air.as_ref().filter(|a| a.0 == s.id && !a.1.is_empty()); n.uid = q.uid; n.secs = if s.live.is_empty() { s.secs } else { 0.0 }; n.track = s.track; n.next = self.next_index(true).is_some(); n.prev = true; n.album = s.album.clone();
+            if !art.is_empty() {
+                let key = self.net.api.server.key();
+                n.art = [Size::M, Size::L, Size::S].into_iter().map(|s| store::cover_path(&key, &art, s as u32)).find(|f| f.exists());
+            }
             // Stations send "Artist - Title" as one string.
             (n.title, n.artist) = match air { Some((_, t)) => { n.album = s.title.clone(); t.split_once(" - ").map_or_else(|| (t.clone(), s.title.clone()), |(a, t)| (t.trim().to_owned(), a.trim().to_owned())) } None => (s.title.clone(), s.artist.clone()) };
         }
