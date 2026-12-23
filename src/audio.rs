@@ -644,7 +644,9 @@ mod tests {
         let mut until = |what: &str| wait_for(|| { while let Ok(e) = a.rx.try_recv() { said.push(match e { Ev::Clip(id, on) => format!("clip {id} {on}"), Ev::Heard(id) => format!("heard {id}"), Ev::Peaks(..) => continue, Ev::Ended => "ended".into(), Ev::Failed(m) => m, Ev::Advanced(id) | Ev::Title(id, _) => id }) } said.last().is_some_and(|s| s == what) });
 
         a.send(Cmd::Load { song: song("mine"), play: true }); until("heard mine"); wait_for(|| sh.pos() > 0.3);
-        a.send(Cmd::Clip(Some(song("one")))); until("clip one true"); thread::sleep(Duration::from_millis(1300)); let at = sh.pos(); assert!(at > 0.3 && at < 3.0, "it fades out first: {at}");
+        a.send(Cmd::Clip(Some(song("one")))); until("clip one true");
+        // It fades out first, which takes a slow computer longer. Then it has to stand still.
+        let mut was = (sh.pos(), Instant::now()); thread::sleep(Duration::from_millis(900)); wait_for(|| { let p = sh.pos(); if p != was.0 { was = (p, Instant::now()) } was.1.elapsed().as_millis() > 400 }); let at = sh.pos(); assert!(at > 0.3 && at < 3.0, "it fades out first: {at}");
         a.send(Cmd::Clip(Some(song("two")))); until("clip two true"); a.send(Cmd::Play(true)); a.send(Cmd::Clip(Some(song("gone")))); until("clip gone false"); assert_eq!(sh.pos(), at, "the music waits, whatever happens to the clips");
         a.send(Cmd::Clip(None)); thread::sleep(Duration::from_millis(200)); assert_eq!(sh.pos(), at); a.send(Cmd::Play(true)); wait_for(|| sh.pos() > at + 0.3); assert!(sh.pos() < at + 1.5, "and goes on from there"); thread::sleep(Duration::from_millis(100)); until("clip gone false");
         assert_eq!(said, ["heard mine", "clip one true", "clip two true", "clip gone false"], "nothing else is reported");
