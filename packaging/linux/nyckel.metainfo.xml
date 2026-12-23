@@ -31,6 +31,7 @@
   <requires><display_length compare="ge">980</display_length></requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.0" date="2026-12-23"><description><p>Looks back at your year in music: how long you listened and what you played most, with a picture to save and a playlist of your top songs.</p></description></release>
     <release version="0.3.3" date="2026-12-23"><description><p>Plays songs from the start on Windows, keeps playing in the tray when the window is closed, shows how much of a song has arrived, keeps an album you play as one entry in Recently played, gives the Windows installer and the Mac disk image Nyckel's own look, and signs a record of where every download was built.</p></description></release>
     <release version="0.3.2" date="2026-12-23"><description><p>Fixes a crash when clearing search results, submits searches with Enter, and shows release notes inside Nyckel.</p></description></release>
     <release version="0.3.1" date="2026-12-23"><description><p>Waits for Octo-Fiesta downloads, updates Recently Played as soon as playback starts, caches cover art, and shows songs on artist and genre pages.</p></description></release>

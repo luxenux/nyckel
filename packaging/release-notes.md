@@ -2,13 +2,11 @@ Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers.
 
 ## What's new
 
-- On Windows, songs no longer jump to the middle just after they start.
-- Closing the window keeps the music playing. Nyckel stays by the clock on Windows and on Linux desktops with a tray, and in the Dock on a Mac. A switch in Settings makes it quit instead. On Wayland, closing still quits.
-- While a song downloads, a bar shows how much of it has arrived.
-- Playing from an album moves it to the front of Recently played instead of adding it a second time. Albums that are already in there twice are tidied up.
-- The Windows installer has Nyckel's own look, in light and dark, and asks one thing at a time.
-- On a Mac, the disk image opens on a window that shows what to do.
-- You can check that a download is the real one. GitHub signs a record of the code and the build each file was made from.
+- Your year in music. In December and January, Home invites you to look back: how long you listened, and your artists, songs, albums and genres of the year. It is in Settings all year.
+- Save your year as a picture, make a playlist of your top songs, or play them.
+- Your server keeps one play count per song, not one per year, so 2026 can include older plays of songs you already had. If your Navidrome keeps a history of every play, choose "Use my full history" and type your password once to get exact numbers.
+- To make this possible, Nyckel now writes down which songs you play and when. That stays on your computer. You can turn it off or delete it in Settings.
+- In windows with two fields, such as "Add a station", Enter now moves on to the second one.
 
 ## Installation
 
