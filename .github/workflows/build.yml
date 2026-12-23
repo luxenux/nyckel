@@ -256,9 +256,12 @@ jobs:
           "window: $($p.MainWindowTitle), $([int]($p.WorkingSet64/1MB)) MB"
           if ($p.MainWindowTitle -notlike 'Nyckel*') { throw 'no window' }
           # Closing the window leaves it by the clock. Starting it again brings the same one back.
-          function Away($p) { $p.Refresh(); [void]$p.CloseMainWindow(); Start-Sleep 3; $p.Refresh(); if ($p.HasExited) { throw 'closing the window quit Nyckel' }; if ($p.MainWindowHandle -ne 0) { throw 'the window is still there' } }
-          Away $p; Shot shot-tray.png; Start-Process $link; Start-Sleep 3; $q = @(Get-Process nyckel); if ($q.Count -ne 1 -or $q[0].Id -ne $p.Id -or $q[0].MainWindowTitle -notlike 'Nyckel*') { throw 'did not come back from the tray' }; Shot shot-back.png
-          Stop-Process $p; Start-Sleep 1
+          # The window library keeps a window of its own that nobody can see but that counts as visible, so this looks at Nyckel's.
+          Add-Type -Namespace Win -Name Dow -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w); [DllImport("user32.dll")] public static extern IntPtr FindWindow(string c, IntPtr t); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);'
+          function Away($p) { $p.Refresh(); $script:w = $p.MainWindowHandle; if (!$p.MainWindowTitle -or ![Win.Dow]::IsWindowVisible($w)) { throw 'no window to close' }; [void]$p.CloseMainWindow(); Start-Sleep 3; if ($p.HasExited) { throw 'closing the window quit Nyckel' }; if ([Win.Dow]::IsWindowVisible($w)) { throw 'the window is still there' }; 'closed to the tray' }
+          Away $p; Shot shot-tray.png; Start-Process $link; Start-Sleep 3; $q = @(Get-Process nyckel); if ($q.Count -ne 1 -or $q[0].Id -ne $p.Id -or ![Win.Dow]::IsWindowVisible($w)) { throw 'did not come back from the tray' }; Shot shot-back.png; 'and back'
+          # What an installer or the uninstaller asks of it. This time it does quit, also from the tray.
+          Away $p; $t = [Diagnostics.Stopwatch]::StartNew(); [void][Win.Dow]::PostMessage([Win.Dow]::FindWindow('NyckelTray', [IntPtr]::Zero), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); if (!$p.WaitForExit(10000)) { throw 'did not quit' }; "quit after $($t.ElapsedMilliseconds) ms"; Start-Sleep 1
 
           # It updates itself while it is open, and stays open.
           $hub = Start-Process python -ArgumentList 'next\pretend-release.py', '99.0.0', 'next' -PassThru -WindowStyle Hidden; Start-Sleep 2; $env:NYCKEL_UPDATE_FROM = 'http://127.0.0.1:8099'
