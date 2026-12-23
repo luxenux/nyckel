@@ -1,5 +1,5 @@
 //! Application state: library, navigation, queue, and the per-frame loop that ties them together.
-use crate::{api::*, audio::{self, Audio, Cmd, Shared, Spectrum}, color::{Lab, Palette, Theme, alpha}, covers::{Covers, Size}, diary::{self, Listen, Moment, Year}, discord::{self, Discord, Playing}, gl::{self, Field}, lyrics::Lyrics, media::{Ask, Media, Now}, find::{Hunt, Search}, motion::*, overlay::{Menu, Sheet}, script, seat::Shape, store::{self, Config, Session, Tone}, tray::Tray, update::{State, Updater, VERSION, newer}, welcome::Step, widgets::*, year::Look};
+use crate::{api::*, audio::{self, Audio, Cmd, Shared, Spectrum}, choose::sung, color::{Lab, Palette, Theme, alpha}, covers::{Covers, Size}, diary::{self, Listen, Moment, Year}, discord::{self, Discord, Playing}, gl::{self, Field}, lyrics::Lyrics, media::{Ask, Media, Now}, find::{Hunt, Search}, motion::*, overlay::{Menu, Sheet}, script, seat::Shape, store::{self, Config, Session, Tone}, tray::Tray, update::{State, Updater, VERSION, newer}, welcome::Step, widgets::*, year::Look};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use egui::*;
 use std::{collections::{HashMap, HashSet}, sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}}, thread, time::{Duration, Instant}};
@@ -437,7 +437,7 @@ impl App {
     /// and it has better timing.
     pub fn look_up(&mut self) {
         let Some(s) = self.song().filter(|s| s.live.is_empty()) else { return }; if self.lyrics.as_ref().is_some_and(|l| l.0 == s.id) { return } let web = self.cfg.online; self.sing_free = None; self.sing_y = Scroll::default();
-        self.net.go(move |a| { let mut l = a.lyrics(&s.id).unwrap_or_default(); if web && !l.rich() { let o = a.lyrics_online(&s); if o.rich() || o.synced && !l.synced || l.lines.is_empty() { l = o } } script::one_text(l.lines.iter().map(|x| x.text.as_str()), &[&s.title, &s.artist]); script::one_text(l.lines.iter().map(|x| x.means.as_str()), &[]); Msg::Lyrics(s.id.clone(), l) })
+        self.net.go(move |a| { let mut l = a.lyrics(&s.id).unwrap_or_default(); let good = sung(&l, s.secs); if web && !(good && l.rich()) && let Some(o) = a.lyrics_online(&s, &l) { l = o } else if l.synced && !good { l = l.still() } script::one_text(l.lines.iter().map(|x| x.text.as_str()), &[&s.title, &s.artist]); script::one_text(l.lines.iter().map(|x| x.means.as_str()), &[]); Msg::Lyrics(s.id.clone(), l) })
     }
     /// Switches the public lyrics library on or off, and looks the current song up again.
     pub fn go_online(&mut self, on: bool) { self.cfg.online = on; self.cfg.save(); self.lyrics = None; self.look_up() }

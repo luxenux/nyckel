@@ -1,6 +1,6 @@
 //! One interface over two kinds of music server: Subsonic (Navidrome and friends) and Jellyfin.
 //! Blocking, called from worker threads only.
-use crate::{jellyfin, lyrics::{self, Lyrics}, script, store::{self, Server}};
+use crate::{choose, jellyfin, lyrics::{self, Lyrics}, script, store::{self, Server}};
 use md5::{Digest, Md5};
 use serde_json::{Value, json};
 use std::{io::Write, net::{Ipv4Addr, Ipv6Addr}, path::PathBuf, sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}}, time::Duration};
@@ -242,16 +242,21 @@ impl Api {
     /// Jellyfin counts a play from where it stopped; Subsonic was told halfway through.
     pub fn stopped(&self, id: &str, at: f32) -> R<()> { if self.jf() { return jellyfin::report(self, "/Stopped", id, at, true) } Ok(()) }
     pub fn lyrics(&self, id: &str) -> R<Lyrics> { if self.jf() { jellyfin::lyrics(self, id) } else { Ok(lyrics::subsonic(&self.get("getLyricsBySongId", &format!("&id={}&enhanced=true", enc(id)))?["lyricsList"])) } }
-    /// Asks lrclib.net, a free public lyrics library, for the best timed lyrics it has. Only used when
-    /// switched on, because it tells that site what is playing. Answers are kept on disk.
-    pub fn lyrics_online(&self, x: &Song) -> Lyrics {
-        let file = store::cache_dir().join("lyrics").join(format!("{}.json", Md5::digest(format!("{}|{}|{}", x.artist, x.title, x.secs.round()).as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>()));
-        if let Some(v) = store::read(&file) { return lyrics::lrclib(&v) }
-        let ask = |path: &str, more: String| -> R<Value> { let u = format!("https://lrclib.net/api/{path}?artist_name={}&track_name={}{more}", enc(&x.artist), enc(&x.title)); serde_json::from_slice(&self.open(&u)?.body_mut().with_config().limit(8 << 20).read_to_vec().map_err(friendly)?).map_err(|e| e.to_string()) };
-        let near = |v: &Value| (v["duration"].as_f64().unwrap_or(-99.0) as f32 - x.secs).abs() <= 2.5; let mut best = ask("get", format!("&album_name={}&duration={}", enc(&x.album), x.secs.round() as u32)).ok();
-        // Another entry for the same recording may have word times where the first has none.
-        if best.as_ref().is_none_or(|v| v["hasWordSync"] != true) && let Ok(Value::Array(all)) = ask("search", String::new()) { let pick = |f: &dyn Fn(&Value) -> bool| all.iter().find(|v| near(v) && f(v)).cloned(); if let Some(v) = pick(&|v| v["hasWordSync"] == true) { best = Some(v) } else if best.is_none() { best = pick(&|v| v["syncedLyrics"].is_string()).or_else(|| pick(&|v| v["plainLyrics"].is_string())) } }
-        let Some(v) = best else { return Lyrics::default() }; store::write(&file, &v); lyrics::lrclib(&v)
+    /// Asks lrclib.net, a free public lyrics library, for timed lyrics that can be trusted, if it has better ones than
+    /// `own` from the server. Only used when switched on, because it tells that site what is playing. Answers are kept
+    /// on disk for a month, as people keep adding to it.
+    pub fn lyrics_online(&self, x: &Song, own: &Lyrics) -> Option<Lyrics> {
+        let dir = store::cache_dir(); let _ = std::fs::remove_dir_all(dir.join("lyrics")); // from before 0.6.1, which took what came first
+        let file = dir.join("words").join(format!("{}.json", Md5::digest(format!("{}|{}|{}|{}|{}|{}", x.artist, x.title, x.album, x.secs.round(), own.synced, own.lines.len()).as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>())); let old = store::read(&file);
+        let fresh = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() < 30 * 86_400);
+        let v = match old { Some(v) if fresh => v, old => {
+            let ask = |path: &str, more: String| -> R<Value> { let u = format!("https://lrclib.net/api/{path}?artist_name={}&track_name={}{more}", enc(&x.artist), enc(&x.title)); serde_json::from_slice(&self.open(&u)?.body_mut().with_config().limit(8 << 20).read_to_vec().map_err(friendly)?).map_err(|e| e.to_string()) };
+            let got = ask("get", format!("&album_name={}&duration={}", enc(&x.album), x.secs.round() as u32)).ok(); let all = ask("search", String::new());
+            let v = choose::choose(x, got.as_ref(), all.as_ref().ok().and_then(|a| a.as_array()).map_or(&[], |a| a), own);
+            // Without the others there was nothing to compare with, so that isn't kept. `null` stands for the server's own.
+            if all.is_ok() && (v.is_some() || own.synced) { store::write(&file, v.as_ref().unwrap_or(&Value::Null)) } if all.is_ok() || old.is_none() { v.unwrap_or_default() } else { old? }
+        } };
+        v.is_object().then(|| lyrics::lrclib(&v))
     }
     pub fn cover(&self, id: &str, size: u32) -> R<Vec<u8>> { let u = if self.jf() { jellyfin::cover(self, id, size) } else { self.url("getCoverArt", &format!("&id={}&size={size}", enc(id))) }; self.open(&u)?.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(friendly) }
     /// Where a song streams from, and the bit rate if the server has to convert it. `mp3` forces that.

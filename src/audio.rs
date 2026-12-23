@@ -105,7 +105,8 @@ impl Drop for Track { fn drop(&mut self) { match &self.feed { Feed::File(s) => s
 impl Track {
     fn state(&self) -> (bool, Option<String>) { match &self.feed { Feed::File(s) => { let st = s.st.lock().unwrap(); (st.ready(s.wait_for_download), st.error.clone()) } Feed::Live(l) => (l.fmt.lock().unwrap().is_some() && l.rx.len() > 6, l.error.lock().unwrap().clone()) } }
     /// Whether second `t` has arrived yet.
-    fn has(&self, t: f32) -> bool { match &self.feed { Feed::File(s) => { let s = s.st.lock().unwrap(); s.done || s.len.is_some_and(|l| s.written as f32 > l as f32 * (t / self.song.secs.max(1.0) + 0.02)) } Feed::Live(_) => false } }
+    /// Seconds aren't all the same size in an MP3, so there it takes some more to be sure.
+    fn has(&self, t: f32) -> bool { match &self.feed { Feed::File(s) => { let s = s.st.lock().unwrap(); s.done || s.len.is_some_and(|l| s.written as f32 > l as f32 * (t / self.song.secs.max(1.0) + if self.hint == "mp3" { 0.12 } else { 0.02 })) } Feed::Live(_) => false } }
 }
 
 /// `brief` is for a song that is only wanted right now, and not waited for.
@@ -224,7 +225,7 @@ fn peaks(s: &Arc<Spool>, song: &Song, hint: &str) -> Option<Vec<f32>> {
 
 fn open(s: &Arc<Spool>, song: &Song, hint: &str) -> Result<Safe<Decoder<Reader>>, String> {
     let len = s.st.lock().unwrap().len; let bad = || format!("Couldn't decode \"{}\".", song.title); if !honest(Reader { s: s.clone(), pos: 0 }) { return Err(bad()) }
-    let mut b = Decoder::builder().with_data(Reader { s: s.clone(), pos: 0 }).with_gapless(true).with_seekable(true).with_coarse_seek(true);
+    let mut b = Decoder::builder().with_data(Reader { s: s.clone(), pos: 0 }).with_gapless(true).with_seekable(true).with_coarse_seek(false);
     if let Some(l) = len { b = b.with_byte_len(l) }
     if ["mp3", "flac", "ogg", "m4a", "wav", "aac"].contains(&hint) { b = b.with_hint(hint) }
     safely(|| b.build().ok().map(Safe::new)).flatten().ok_or_else(bad)
@@ -528,6 +529,16 @@ mod tests {
         }
     }
 
+    /// Ten seconds of near silence and four full of sound, so its seconds are of very different sizes. The rest of the
+    /// song after a jump has to be as long as the shown time says, or the lyrics run along beside it.
+    #[test]
+    fn a_jump_lands_where_it_says() {
+        let data = include_bytes!("../assets/test/uneven.mp3"); let n = data.len() as u64; let song = Song { secs: 14.0, ..Default::default() };
+        let file = temp().unwrap(); write_at(&file, data, 0).unwrap();
+        let spool = Arc::new(Spool { file, st: Mutex::new(Fill { written: n, len: Some(n), done: true, ..Default::default() }), cv: Condvar::new(), cancel: false.into(), wait_for_download: false, late: false.into(), asked: Instant::now() });
+        let rest = |to: Option<f32>| { let mut d = open(&spool, &song, "mp3").unwrap(); if let Some(t) = to { d.try_seek(Duration::from_secs_f32(t)).unwrap() } let r = d.sample_rate().get() as f32 * d.channels().get() as f32; d.count() as f32 / r };
+        let all = rest(None); assert!((all - 14.0).abs() < 0.2, "{all}"); for t in [3.0, 8.0, 11.0, 13.0] { let left = rest(Some(t)); assert!((all - t - left).abs() < 0.06, "after a jump to {t} s there are {left} s left of {all} s") }
+    }
     #[test]
     fn on_demand_audio_waits_for_the_whole_response() {
         // Eight seconds of mono 16-bit PCM, with enough data in the first half to start a regular stream.

@@ -5,6 +5,7 @@ mod audio;
 mod bring;
 #[cfg(feature = "capture")]
 mod capture;
+mod choose;
 mod color;
 mod covers;
 mod diary;

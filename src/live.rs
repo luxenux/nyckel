@@ -53,7 +53,7 @@ fn live() {
 fn online_lyrics() {
     let mut words = 0;
     for (artist, title, album, secs) in [("Rick Astley", "Never Gonna Give You Up", "Whenever You Need Somebody", 213.0), ("a-ha", "Take on Me", "Hunting High and Low", 225.0), ("Queen", "Bohemian Rhapsody", "A Night at the Opera", 354.0), ("Nobody at all", "zzqx no such song", "none", 100.0)] {
-        let a = Api::new(Default::default(), "live".into(), Default::default()); let l = a.lyrics_online(&Song { id: random_hex(6), title: title.into(), artist: artist.into(), album: album.into(), secs, ..Default::default() });
+        let a = Api::new(Default::default(), "live".into(), Default::default()); let l = a.lyrics_online(&Song { id: random_hex(6), title: title.into(), artist: artist.into(), album: album.into(), secs, ..Default::default() }, &Default::default()).unwrap_or_default();
         println!("{title}: {} lines, timed {}, by word {}", l.lines.len(), l.synced, l.rich()); words += l.rich() as u32; if secs == 100.0 { assert!(l.lines.is_empty()) } else { assert!(l.lines.len() > 10 && l.online) }
     }
     println!("{words} by word");

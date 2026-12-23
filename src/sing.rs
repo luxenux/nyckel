@@ -10,7 +10,9 @@ const STAY: f64 = 3.5;
 impl App {
     /// The song's position, smoothed: the sound card reports it in steps, and those show in the ink.
     pub fn tick(&mut self) -> f32 {
-        let at = self.at(); let gone = at - self.beat_t; if !self.playing || self.scrub.is_some() || gone.abs() > 0.3 { self.beat_t = at } else if self.beat_n != self.m.frame { self.beat_t += self.dt + (gone - self.dt) * (self.dt * 5.0).min(1.0) } self.beat_n = self.m.frame; self.beat_t + self.cfg.nudge + 0.02
+        let at = self.at(); let gone = at - self.beat_t; if !self.playing || self.scrub.is_some() || gone.abs() > 0.3 { self.beat_t = at } else if self.beat_n != self.m.frame { self.beat_t += self.dt + (gone - self.dt) * (self.dt * 5.0).min(1.0) } self.beat_n = self.m.frame; 
+        // What has been handed to the sound card is heard about 0.07 seconds later. The words come a touch early, as singing along needs.
+        self.beat_t + self.cfg.nudge - 0.04
     }
     pub fn words_now(&self) -> Option<Arc<Lyrics>> { let s = self.song()?; self.lyrics.as_ref().filter(|l| l.0 == s.id && !l.1.lines.is_empty()).map(|l| l.1.clone()) }
 
