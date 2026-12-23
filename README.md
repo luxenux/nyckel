@@ -93,7 +93,7 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 - Albums, artists, songs, genres, playlists, favourites and star ratings
 - Internet radio, downloads, a sleep timer and several accounts
 - Search that answers as you type, puts songs first and forgives typos. Press Enter to go through everything it found
-- With [Octo-Fiesta](https://github.com/V1ck3s/octo-fiesta) in front of your Navidrome or Subsonic server, search also finds songs you don't have yet. A small cloud marks them. Searching never downloads anything. Playing one downloads that song, and Nyckel only moves on by itself to songs that are already in your library
+- With [Octo-Fiesta](https://github.com/V1ck3s/octo-fiesta) in front of your Navidrome or Subsonic server, search also finds songs you don't have yet. A small cloud marks them. Searching never downloads anything. Playing one downloads that song, a click on its cloud does so without playing it, and **Download to Library** on an album's page gets the whole album. Nyckel only moves on by itself to songs that are already in your library
 
 **Discord**
 - Shows what you're playing on your Discord profile: the song, artist, album, cover and progress. It's off until you turn it on under **Settings, Discord**
@@ -105,7 +105,7 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 - Made on your own computer from your server's play counts. Servers only keep one total per song, so the first year can include older plays of songs you already had. A recent Navidrome also keeps a history of every play. Give Nyckel your password once more to read it, and the numbers are exact.
 
 **Comfort**
-- Keeps playing when you close the window: by the clock on Windows and Linux, in the Dock on a Mac, or not at all if you'd rather it quit
+- Keeps playing when you close the window: by the clock on Windows and Linux, in the menu bar and the Dock on a Mac, or not at all if you'd rather it quit. GNOME has no place for such an icon: turn on **Keep playing when closed** in Settings there, and open Nyckel again to bring its window back
 - Light and dark, in colours taken from the cover that's playing
 - Works by keyboard and with screen readers
 - A "Less motion" setting that turns the movement off

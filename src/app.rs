@@ -1,5 +1,5 @@
 //! Application state: library, navigation, queue, and the per-frame loop that ties them together.
-use crate::{api::*, audio::{self, Audio, Cmd, Shared, Spectrum}, color::{Lab, Palette, Theme, alpha}, covers::{Covers, Size}, diary::{self, Listen, Moment, Year}, discord::{self, Discord, Playing}, gl::{self, Field}, lyrics::Lyrics, media::{Ask, Media, Now}, find::{Hunt, Search}, motion::*, overlay::{Menu, Sheet}, script, store::{self, Config, Session, Tone}, tray::Tray, update::{State, Updater, VERSION, newer}, welcome::Step, widgets::*, year::Look};
+use crate::{api::*, audio::{self, Audio, Cmd, Shared, Spectrum}, color::{Lab, Palette, Theme, alpha}, covers::{Covers, Size}, diary::{self, Listen, Moment, Year}, discord::{self, Discord, Playing}, gl::{self, Field}, lyrics::Lyrics, media::{Ask, Media, Now}, find::{Hunt, Search}, motion::*, overlay::{Menu, Sheet}, script, seat::Shape, store::{self, Config, Session, Tone}, tray::Tray, update::{State, Updater, VERSION, newer}, welcome::Step, widgets::*, year::Look};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use egui::*;
 use std::{collections::{HashMap, HashSet}, sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}}, thread, time::{Duration, Instant}};
@@ -17,6 +17,10 @@ pub enum Msg {
     Year(String, i32, Res<Year>),
     /// The summary of a year, ready to be drawn into a picture.
     Poster(i32, Box<gl::Off>),
+    /// The server has added a song to its library, or couldn't. And songs it should add.
+    Kept(String, Res<()>), Keep(Res<Vec<Arc<Song>>>, String),
+    /// The library's albums once more, after some were added.
+    Fresh(Vec<Arc<Album>>),
     /// Something finished that is worth a line on screen.
     Said(Res<String>),
     /// Songs to start playing.
@@ -30,16 +34,18 @@ pub enum Msg {
 }
 type Job = Box<dyn FnOnce(&Api) -> Msg + Send>;
 
-pub struct Net { tx: Sender<Job>, edits: Sender<Job>, pub rx: Receiver<Msg>, out: Sender<Msg>, pub api: Api, ctx: Context, pub open: usize }
+pub struct Net { tx: Sender<Job>, edits: Sender<Job>, keeps: Sender<Job>, pub rx: Receiver<Msg>, out: Sender<Msg>, pub api: Api, ctx: Context, pub open: usize }
 impl Net {
     pub fn new(api: Api, ctx: Context) -> Net {
-        let ((tx, jobs), (edits, order), (out, rx)) = (unbounded::<Job>(), unbounded::<Job>(), unbounded());
-        for jobs in [jobs.clone(), jobs.clone(), jobs, order] { let (api, out, ctx) = (api.clone(), out.clone(), ctx.clone()); thread::Builder::new().name("net".into()).spawn(move || for j in jobs { if out.send(j(&api)).is_err() { break } ctx.request_repaint() }).expect("spawn net thread"); }
-        Net { tx, edits, rx, out, api, ctx, open: 0 }
+        let ((tx, jobs), (edits, order), (keeps, kept), (out, rx)) = (unbounded::<Job>(), unbounded::<Job>(), unbounded::<Job>(), unbounded());
+        for jobs in [jobs.clone(), jobs.clone(), jobs, order, kept] { let (api, out, ctx) = (api.clone(), out.clone(), ctx.clone()); thread::Builder::new().name("net".into()).spawn(move || for j in jobs { if out.send(j(&api)).is_err() { break } ctx.request_repaint() }).expect("spawn net thread"); }
+        Net { tx, edits, keeps, rx, out, api, ctx, open: 0 }
     }
     pub fn go(&mut self, f: impl FnOnce(&Api) -> Msg + Send + 'static) { self.open += 1; let _ = self.tx.send(Box::new(f)); }
     /// For changes. They run one at a time, in the order they were made.
     pub fn edit(&mut self, f: impl FnOnce(&Api) -> Msg + Send + 'static) { self.open += 1; let _ = self.edits.send(Box::new(f)); }
+    /// For songs the server should download. One at a time, which is all most sources put up with.
+    pub fn keep(&mut self, s: Arc<Song>) { self.open += 1; let _ = self.keeps.send(Box::new(move |a| Msg::Kept(s.id.clone(), a.keep(&s)))); }
     /// For long jobs, which get a thread of their own so browsing never waits for them.
     pub fn aside(&mut self, f: impl FnOnce(&Api) -> Msg + Send + 'static) { self.open += 1; let (api, out, ctx) = (self.api.clone(), self.out.clone(), self.ctx.clone()); thread::spawn(move || { let _ = out.send(f(&api)); ctx.request_repaint() }); }
 }
@@ -89,6 +95,10 @@ impl Lib {
     }
 }
 
+/// The songs on their way to the library: how many were asked for, how many didn't make it and why, and the name of what was asked for last.
+#[derive(Default)]
+struct Batch { all: usize, bad: usize, why: String, name: String }
+
 /// `picked` marks a song that was put here or started by hand, one at a time.
 #[derive(Clone)]
 pub struct QItem { pub uid: u64, pub song: Arc<Song>, pub picked: bool }
@@ -118,12 +128,14 @@ pub struct App {
     pub signed_in: bool, pub welcome: bool, pub login: Login, pub net: Net, pub covers: Covers, pub audio: Audio, pub media: Media, pub discord: Discord, pub tray: Tray, asks: Receiver<Ask>, pub lib: Lib, sh: Arc<Shared>, kbps: Arc<AtomicU32>,
     pub stack: Vec<Page>, pub since: f64, pub prev: Option<(Page, f64, f64)>, pub scrolls: HashMap<Page, Scroll>, pub flying: Option<String>, pub hero: Option<Rect>,
     pub sort: usize, pub loved_only: bool, pub wall: Arc<Vec<Arc<Album>>>, pub wall_key: (usize, bool, usize, usize), pub reel: Spring, pub reel_to: f32, pub reel_drag: Option<(f32, f32)>, pub reel_seen: usize, pub reel_at: f64,
-    pub queue: Vec<QItem>, pub qi: usize, pub uid: u64, pub playing: bool, pub shuffle: bool, pub repeat: Repeat, pub nexted: Option<String>, pub told: Option<String>, pub scrub: Option<f32>, pub cued: Option<f32>, pub sleep: Option<Sleep>, pub on_air: Option<(String, String)>, pub peaks: HashMap<String, (Arc<Vec<f32>>, f64)>, pub lyrics: Option<(String, Arc<Lyrics>)>, pub sing: bool, pub sing_y: Scroll, pub sing_free: Option<f64>, pub sing_was: f32, pub beat_t: f32, pub beat_n: u64, pub left_secs: (usize, usize, f32, usize), pub got: HashSet<String>, pub spec: Spectrum,
+    pub queue: Vec<QItem>, pub qi: usize, pub uid: u64, pub playing: bool, pub shuffle: bool, pub repeat: Repeat, pub nexted: Option<String>, pub told: Option<String>, pub scrub: Option<f32>, pub cued: Option<f32>, pub sleep: Option<Sleep>, pub on_air: Option<(String, String)>, pub peaks: HashMap<String, (Arc<Vec<f32>>, f64)>, pub lyrics: Option<(String, Arc<Lyrics>)>, pub sing: bool, pub sing_y: Scroll, pub sing_free: Option<f64>, pub sing_was: f32, pub beat_t: f32, pub beat_n: u64, pub left_secs: (usize, usize, f32, usize), pub got: HashSet<String>, pub coming: HashSet<String>, batch: Batch, pub spec: Spectrum,
     /// The year on screen, the one Home invites to look back on, and the ones there is something to say about.
     pub look: Option<Look>, pub season: Option<i32>, pub years: Vec<i32>, dated: Instant, listen: Option<Listen>, poster: Option<(i32, Box<gl::Off>)>,
     heard: Option<(String, f32)>, beat: Instant, saved: Instant, dirty: bool, title: String,
     /// The window is closed to the tray, and the next close is meant for good.
     away: bool, quitting: bool,
+    /// Whether the window has to close for real to be gone, and to open anew to come to the front. `again` is for the second.
+    parts: bool, again: bool, pub shape: Shape, windows: u32, base: f64,
     pub stage: bool, pub stage_at: f64, pub queue_open: bool, pub queue_y: Scroll, pub drag: Option<(u64, f32)>, pub moving: Option<(String, f32, usize)>, pub search: Search, pub menu: Option<Menu>, pub sheet: Option<Sheet>, pub toast: Option<(String, f64)>,
     pub flow: f32, pub mouse: [f32; 4], pub float: Option<(String, f64)>, pub pending: Option<(Page, bool)>, pub pill: Rect, pub shown: Option<String>, pub left: Option<String>, pub muted: f32, silent: bool,
     /// Looks after updates, what it said last, and what is being shown about it since when and until when.
@@ -141,8 +153,8 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> App {
         let ctx = cc.egui_ctx.clone(); ctx.set_fonts(fonts()); ctx.add_font_provider(script::Fonts::new()); ctx.options_mut(|o| o.zoom_with_keyboard = true);
         let cfg = Config::load(); let silent = std::env::var_os("NYCKEL_SILENT").is_some(); let pal = Palette::default(); let server = cfg.server().cloned(); let signed_in = server.is_some();
-        let kbps = Arc::new(AtomicU32::new(cfg.kbps)); let api = Api::new(server.unwrap_or_default(), cfg.device.clone(), kbps.clone()); let sh = Shared::new(); let mut m = Motion::default(); m.reduce = cfg.reduce; let t = Instant::now(); let (ask, asks) = unbounded(); let hides = hides(cc);
-        let mut a = App { net: Net::new(api.clone(), ctx.clone()), covers: Covers::new(api.clone(), ctx.clone()), audio: Audio::start(api.clone(), ctx.clone(), silent, sh.clone()), media: Media::start(ctx.clone(), sh.clone(), ask.clone(), hides), discord: Discord::new(ctx.clone()), tray: Tray::start(ctx.clone(), ask, cfg.tray, hides), asks, away: false, quitting: false, sh, kbps, th: Theme::new(&pal, 1.0), pal, m, now: 0.0, dt: 0.0, win: Rect::ZERO, signed_in, welcome: !signed_in, login: Login { first: !signed_in, ..Default::default() }, lib: Lib::default(), stack: vec![Page::Home], since: 0.0, prev: None, scrolls: HashMap::new(), flying: None, hero: None, sort: 0, loved_only: false, wall: Arc::default(), wall_key: (9, false, 0, 0), reel: Spring::at(0.0), reel_to: 0.0, reel_drag: None, reel_seen: 0, reel_at: 0.0, queue: vec![], qi: 0, uid: 0, playing: false, shuffle: false, repeat: Repeat::Off, nexted: None, told: None, scrub: None, cued: None, sleep: None, on_air: None, peaks: HashMap::new(), lyrics: None, sing: false, sing_y: Scroll::default(), sing_free: None, sing_was: 0.0, beat_t: 0.0, beat_n: 0, left_secs: (0, 0, 0.0, 0), got: HashSet::new(), spec: Spectrum::default(), look: None, season: None, years: vec![], dated: t, listen: None, poster: None, heard: None, beat: t, saved: t, dirty: false, title: String::new(), stage: false, stage_at: 0.0, queue_open: false, queue_y: Scroll::default(), drag: None, moving: None, search: Search::default(), menu: None, sheet: None, toast: None, flow: 0.0, mouse: [0.5, 0.5, 0.0, 0.0], float: None, pending: None, pill: Rect::NOTHING, shown: None, left: None, muted: 0.6, silent, up: Updater::start(ctx.clone(), cfg.fresh), up_was: State::Idle, notice: None, cfg, ctx,
+        let kbps = Arc::new(AtomicU32::new(cfg.kbps)); let api = Api::new(server.unwrap_or_default(), cfg.device.clone(), kbps.clone()); let sh = Shared::new(); let mut m = Motion::default(); m.reduce = cfg.reduce; let t = Instant::now(); let (ask, asks) = unbounded(); let parts = !hides(cc);
+        let mut a = App { net: Net::new(api.clone(), ctx.clone()), covers: Covers::new(api.clone(), ctx.clone()), audio: Audio::start(api.clone(), ctx.clone(), silent, sh.clone()), media: Media::start(ctx.clone(), sh.clone(), ask.clone()), discord: Discord::new(ctx.clone()), tray: Tray::start(ctx.clone(), ask, cfg.tray), asks, away: false, quitting: false, parts, again: false, shape: Shape { size: [1440.0, 900.0], max: false, full: false }, windows: 1, base: 0.0, sh, kbps, th: Theme::new(&pal, 1.0), pal, m, now: 0.0, dt: 0.0, win: Rect::ZERO, signed_in, welcome: !signed_in, login: Login { first: !signed_in, ..Default::default() }, lib: Lib::default(), stack: vec![Page::Home], since: 0.0, prev: None, scrolls: HashMap::new(), flying: None, hero: None, sort: 0, loved_only: false, wall: Arc::default(), wall_key: (9, false, 0, 0), reel: Spring::at(0.0), reel_to: 0.0, reel_drag: None, reel_seen: 0, reel_at: 0.0, queue: vec![], qi: 0, uid: 0, playing: false, shuffle: false, repeat: Repeat::Off, nexted: None, told: None, scrub: None, cued: None, sleep: None, on_air: None, peaks: HashMap::new(), lyrics: None, sing: false, sing_y: Scroll::default(), sing_free: None, sing_was: 0.0, beat_t: 0.0, beat_n: 0, left_secs: (0, 0, 0.0, 0), got: HashSet::new(), coming: HashSet::new(), batch: Batch::default(), spec: Spectrum::default(), look: None, season: None, years: vec![], dated: t, listen: None, poster: None, heard: None, beat: t, saved: t, dirty: false, title: String::new(), stage: false, stage_at: 0.0, queue_open: false, queue_y: Scroll::default(), drag: None, moving: None, search: Search::default(), menu: None, sheet: None, toast: None, flow: 0.0, mouse: [0.5, 0.5, 0.0, 0.0], float: None, pending: None, pill: Rect::NOTHING, shown: None, left: None, muted: 0.6, silent, up: Updater::start(ctx.clone(), cfg.fresh), up_was: State::Idle, notice: None, cfg, ctx,
             #[cfg(feature = "capture")] cap: crate::capture::Capture::from_env() };
         if crate::launch::keep(a.cfg.listed) { a.note("Nyckel is now in your app launcher") } if signed_in { a.connect(api) }
         if a.cfg.seen != VERSION { if a.up.is_some() && newer(VERSION, if a.cfg.seen.is_empty() { "0.0.0" } else { &a.cfg.seen }) { a.tell(State::Updated) } a.cfg.seen = VERSION.into(); a.cfg.save() } a
@@ -163,7 +175,7 @@ impl App {
     /// Leaves the current account tidily: what was playing is reported, the queue is kept for next time.
     fn leave(&mut self) {
         self.save_session(true); self.jot(); self.look = None; if let Some((id, at)) = self.heard.take() { let (tx, rx) = bounded(1); self.net.edit(move |a| { let _ = a.stopped(&id, at); let _ = tx.send(()); Msg::Done(Ok(())) }); let _ = rx.recv_timeout(Duration::from_millis(1200)); }
-        self.audio.send(Cmd::Stop); self.queue.clear(); self.got.clear(); self.qi = 0; self.playing = false; self.cued = None; self.lyrics = None; self.stage = false; self.queue_open = false; self.sheet = None; self.menu = None; self.sleep = None; self.lib = Lib::default(); self.wall = Arc::default(); self.scrolls.clear(); self.prev = None; self.reel = Spring::at(0.0); self.reel_to = 0.0;
+        self.audio.send(Cmd::Stop); self.queue.clear(); self.got.clear(); self.coming.clear(); self.batch = Batch::default(); self.qi = 0; self.playing = false; self.cued = None; self.lyrics = None; self.stage = false; self.queue_open = false; self.sheet = None; self.menu = None; self.sleep = None; self.lib = Lib::default(); self.wall = Arc::default(); self.scrolls.clear(); self.prev = None; self.reel = Spring::at(0.0); self.reel_to = 0.0;
     }
     pub fn switch(&mut self, i: usize) { if i == self.cfg.active || i >= self.cfg.servers.len() { return } self.leave(); self.cfg.active = i; self.cfg.save(); self.stack = vec![Page::Home]; self.since = self.now; self.reel_at = self.now; self.connect(Api::new(self.cfg.servers[i].clone(), self.cfg.device.clone(), self.kbps.clone())) }
     pub fn add_server(&mut self) { self.login = Login { adding: self.signed_in, first: false, step: Step::Server, at: self.now, focus: true, ..Default::default() }; self.welcome = true }
@@ -261,7 +273,8 @@ impl App {
                     }
                 }
                 Msg::Found(serial, r) => self.answered(serial, r), Msg::Hits(q, from, r) => self.hunted(q, from, r), Msg::Visit(id, r) => self.visited(id, r),
-                Msg::Lyrics(id, l) => if self.song().is_some_and(|s| s.id == id) { self.lyrics = Some((id, Arc::new(l))) }, Msg::Done(Ok(())) => {} Msg::Done(Err(e)) => self.note(e), Msg::Year(key, year, r) => self.added_up(&key, year, r), Msg::Poster(year, o) => self.poster = Some((year, o)), Msg::Said(r) => self.note(r.unwrap_or_else(|e| e)),
+                Msg::Lyrics(id, l) => if self.song().is_some_and(|s| s.id == id) { self.lyrics = Some((id, Arc::new(l))) }, Msg::Done(Ok(())) => {} Msg::Done(Err(e)) => self.note(e), Msg::Year(key, year, r) => self.added_up(&key, year, r), Msg::Poster(year, o) => self.poster = Some((year, o)), Msg::Said(r) => self.note(r.unwrap_or_else(|e| e)), Msg::Kept(id, r) => self.kept(id, r), Msg::Keep(r, name) => match r { Ok(v) => self.keep(&v, &name), Err(e) => self.note(e) },
+                Msg::Fresh(v) => if !v.is_empty() && (v.len() != self.lib.albums.len() || v.iter().zip(&self.lib.albums).any(|(a, b)| (&a.id, a.songs) != (&b.id, b.songs))) { self.lib.albums = v; self.index(); self.lib.settle_recent(); self.lib.rev += 1 },
                 Msg::Mix(r) => match r { Ok(v) => { self.shuffle = false; self.play_all(&v, 0, false) } Err(e) => self.note(e) }, Msg::Line(r, next) => match r { Ok(v) => self.enqueue_all(&v, next), Err(e) => self.note(e) }, Msg::Pick(r, what) => match r { Ok(v) => self.pick_list(v.iter().map(|s| s.id.clone()).collect(), what), Err(e) => self.note(e) },
                 Msg::Changed(id, again, r, text) => { match r { Ok(()) => { if again { self.forget(&Page::List(id)) } if !text.is_empty() { self.note(text) } } Err(e) => { self.note(e); self.forget(&Page::List(id)) } } self.net.go(|a| Msg::Playlists(a.playlists())) }
             }
@@ -297,11 +310,31 @@ impl App {
     fn quit(&mut self) { self.quitting = true; self.ctx.send_viewport_cmd(ViewportCommand::Close) }
     /// Takes the window off the screen and keeps playing. A second close, with nothing on the screen to close, is for good.
     fn closing(&mut self) {
-        if self.quitting || self.away || !self.cfg.tray || !self.tray.there() { return } self.close_year(); self.ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-        if cfg!(target_os = "macos") { crate::tray::hide() } else { self.away = true; self.ctx.send_viewport_cmd(ViewportCommand::Visible(false)) }
+        if self.quitting || self.away || !if self.tray.can() { self.cfg.tray && self.tray.there() } else { self.cfg.linger && self.media.door() } { return } self.close_year();
+        if self.parts { self.part() } else { self.ctx.send_viewport_cmd(ViewportCommand::CancelClose); if cfg!(target_os = "macos") { crate::tray::hide() } else { self.away = true; self.ctx.send_viewport_cmd(ViewportCommand::Visible(false)) } }
         if !self.cfg.hinted { self.cfg.hinted = true; self.tray.hint() } self.save_session(true); self.cfg.save()
     }
-    fn raise(&mut self) { if std::mem::take(&mut self.away) { self.ctx.send_viewport_cmd(ViewportCommand::Visible(true)) } self.ctx.send_viewport_cmd(ViewportCommand::Minimized(false)); self.ctx.send_viewport_cmd(ViewportCommand::Focus) }
+    /// Gets ready for the window to go while Nyckel stays.
+    fn part(&mut self) { self.away = true; let s = self.win.size(); if s.min_elem() > 0.0 { let (max, full) = self.ctx.input(|i| (i.viewport().maximized == Some(true), i.viewport().fullscreen == Some(true))); if !max && !full { self.shape.size = s.into() } (self.shape.max, self.shape.full) = (max, full) } }
+    /// Whether only the window has closed, and not Nyckel.
+    pub fn gone(&self) -> bool { self.away && self.parts && !self.quitting }
+    /// While there is no window: whether to open one, or to quit. `None` is neither.
+    pub fn wanted(&mut self) -> Option<bool> { if self.quitting { return Some(false) } if std::mem::take(&mut self.again) { self.away = false } (!self.away).then_some(true) }
+    /// Moves into a new window. Nothing that was drawn for the last one is there any more, and its clock starts over.
+    pub fn settle_in(&mut self) {
+        self.windows += 1; self.base = self.now + 0.02; self.covers.let_go(); gl::let_go(); self.title.clear();
+        // The letters are only sent once more if the fonts change, so something harmless in them does.
+        let mut f = fonts(); let all = f.families[&FontFamily::Proportional].clone(); f.families.insert(FontFamily::Name(format!("window {}", self.windows).into()), all); self.ctx.set_fonts(f);
+    }
+    pub fn end(&mut self) { self.tray.stop(); self.leave(); self.cfg.save() }
+    #[cfg(feature = "capture")]
+    fn feed(&mut self, raw: &mut RawInput) { let quiet = self.net.open == 0 && self.covers.busy == 0; self.cap.feed(raw, quiet) }
+    /// What has to be done whether or not anything is on screen.
+    pub fn work(&mut self, ctx: &Context) { self.now = ctx.input(|i| i.time); if ctx.input(|i| i.viewport().close_requested()) { self.closing() } self.poll(); self.follow(); self.desk(); if self.dated.elapsed().as_secs() > 3600 { self.date() } if self.sounds() { ctx.request_repaint_after_secs(1.0) } else if self.dirty { ctx.request_repaint_after_secs(2.5) } }
+    fn raise(&mut self) {
+        // The desktop decides what is in front, but it does put a new window there.
+        if self.parts { if self.again { return } if std::mem::take(&mut self.away) || self.ctx.input(|i| i.raw.focused) { return } self.close_year(); self.part(); self.again = true; return self.ctx.send_viewport_cmd(ViewportCommand::Close) }
+        if std::mem::take(&mut self.away) { self.ctx.send_viewport_cmd(ViewportCommand::Visible(true)) } self.ctx.send_viewport_cmd(ViewportCommand::Minimized(false)); self.ctx.send_viewport_cmd(ViewportCommand::Focus) }
     pub fn note(&mut self, s: impl Into<String>) { self.toast = Some((s.into(), self.now)) }
     pub fn loved(&self, id: &str, was: bool) -> bool { self.lib.stars.get(id).copied().unwrap_or(was) }
     pub fn starred(&self, s: &Song) -> bool { self.loved(&s.id, s.starred) }
@@ -347,6 +380,17 @@ impl App {
     /// Where the current song is, including a pending drag and a restored queue that hasn't started yet.
     pub fn at(&self) -> f32 { self.scrub.or(self.cued).unwrap_or_else(|| self.audio.sh.pos()) }
     fn item(&mut self, song: &Arc<Song>) -> QItem { self.uid += 1; QItem { uid: self.uid, song: song.clone(), picked: false } }
+    /// Has the server download songs to its library, one after the other. Those it has are left out.
+    pub fn keep(&mut self, v: &[Arc<Song>], name: &str) {
+        let v: Vec<_> = v.iter().filter(|s| self.outside(s) && !self.coming.contains(&s.id)).cloned().collect(); if v.is_empty() { return self.note(if self.coming.is_empty() { format!("{name} is already in your library") } else { "It's already downloading".into() }) }
+        self.batch.all += v.len(); self.batch.name = name.into(); self.note(format!("Downloading {name} to your library")); for s in v { if self.coming.insert(s.id.clone()) { self.net.keep(s) } }
+    }
+    fn kept(&mut self, id: String, r: Res<()>) {
+        if !self.coming.remove(&id) { return } match r { Ok(()) => { self.got.insert(id); } Err(e) => { self.batch.bad += 1; self.batch.why = e } } if !self.coming.is_empty() { return }
+        let b = std::mem::take(&mut self.batch); let n = b.all - b.bad.min(b.all); self.note(if n == 0 { b.why } else if b.bad > 0 { format!("{n} of {} songs are in your library now. {}", b.all, b.why) } else { format!("{} in your library now", if b.all == 1 { format!("{} is", b.name) } else { format!("{} are", count(b.all, "song")) }) });
+        // The server lists them once it has read its folders again.
+        if n > 0 { self.net.aside(|a| { std::thread::sleep(Duration::from_secs(8)); Msg::Fresh(a.all_albums().unwrap_or_default()) }) }
+    }
     /// Whether the server would first have to download this song. One that has played is there from then on.
     pub fn outside(&self, s: &Song) -> bool { self.net.api.downloads_on_demand(s) && !self.got.contains(&s.id) }
     /// Whether a place in the queue may start by itself.
@@ -438,7 +482,7 @@ impl App {
         if let Some(t) = self.cued { self.audio.sh.park(t) }
         while let Ok(a) = self.asks.try_recv() {
             match a {
-                Ask::Raise => self.raise(), Ask::Lost => if self.away { self.raise() }, Ask::Quit => self.quit(),
+                Ask::Raise => self.raise(), Ask::Lost => if self.away && !self.cfg.linger { self.raise() }, Ask::Quit => self.quit(),
                 // A year that brings its own music turns its pages instead.
                 Ask::Next if self.clips() => self.leaf(1), Ask::Prev if self.clips() => self.leaf(-1), Ask::Stop if self.clips() => if self.sounds() { self.toggle() }, Ask::Skip(_) if self.clips() => {}
                 Ask::Play => if !self.sounds() { self.toggle() }, Ask::Pause => if self.sounds() { self.toggle() }, Ask::Toggle => self.toggle(), Ask::Stop => { if self.playing { self.toggle() } self.seek(0.0) } Ask::Next => self.next(), Ask::Prev => self.prev(),
@@ -545,12 +589,11 @@ fn leaf_through(ui: &Ui, r: Rect, s: &mut Scroll, now: f64) {
 impl eframe::App for App {
     fn clear_color(&self, _: &Visuals) -> [f32; 4] { [0.05, 0.05, 0.06, 1.0] }
     fn persist_egui_memory(&self) -> bool { false }
-    #[cfg(feature = "capture")]
-    fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) { let quiet = self.net.open == 0 && self.covers.busy == 0; self.cap.feed(raw, quiet) }
+    fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) { if let Some(t) = &mut raw.time { *t += self.base } #[cfg(feature = "capture")] self.feed(raw) }
 
     /// Runs before every frame, and keeps running while the window is hidden, so the queue moves on and
     /// media keys work with the window minimised or closed to the tray.
-    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) { self.now = ctx.input(|i| i.time); if ctx.input(|i| i.viewport().close_requested()) { self.closing() } self.poll(); self.follow(); self.desk(); if self.dated.elapsed().as_secs() > 3600 { self.date() } if self.sounds() { ctx.request_repaint_after_secs(1.0) } else if self.dirty { ctx.request_repaint_after_secs(2.5) } }
+    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) { self.work(ctx) }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let (now, dt, focused) = ui.input(|i| (i.time, i.stable_dt, i.focused)); self.now = now; self.dt = dt.min(0.05); self.win = ui.ctx().viewport_rect(); ui.set_clip_rect(self.win);
@@ -591,7 +634,7 @@ impl eframe::App for App {
         // paused or unfocused window doesn't draw at all (bar a slow tick for the clock).
         if self.m.moving || self.prev.is_some() { ui.ctx().request_repaint() } else if sounds && focused || audible { ui.ctx().request_repaint_after_secs(if self.stage { 1.0 / 60.0 } else { 1.0 / 30.0 }) } else if sounds { ui.ctx().request_repaint_after_secs(1.0) }
     }
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { self.tray.stop(); self.leave(); self.cfg.save() }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { if !self.gone() { self.end() } }
 }
 impl App { fn drift(&mut self) -> f32 { let id = Id::unique("drift"); let x = self.ctx.data_mut(|d| { let t = d.get_temp_mut_or(id, 7.0f32); *t += self.dt * self.flow; *t }); x } }
 

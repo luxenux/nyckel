@@ -58,8 +58,11 @@ impl App {
         let r = self.setting(ui, v, &mut y, "Theme", "", x1); if let (Some(i), _) = segmented(ui, &v.p, &mut self.m, &th, Id::unique("set-tone"), r.right_center() - vec2(0.0, 22.0), &["Light", "Dark", "Match system"], match self.cfg.tone { Tone::Light => 0, Tone::Dark => 1, Tone::System => 2 }, live) { self.cfg.tone = [Tone::Light, Tone::Dark, Tone::System][i]; self.cfg.save() }
         let r = self.setting(ui, v, &mut y, "Less motion", "Turns off movement and drifting. Things change in place instead.", x1); if self.toggle_at(ui, v, "Less motion", r, self.cfg.reduce) { self.cfg.reduce = !self.cfg.reduce; self.m.reduce = self.cfg.reduce; self.cfg.save() }
         if self.tray.can() {
-            let (name, note) = if cfg!(target_os = "macos") { ("Keep playing when closed", "Closing the window leaves Nyckel in the Dock and the music playing. Turn this off to quit instead.") } else { ("Close to the tray", "Closing the window leaves Nyckel by the clock and the music playing. Turn this off to quit instead.") };
+            let (name, note) = if cfg!(target_os = "macos") { ("Keep playing when closed", "Closing the window leaves Nyckel in the menu bar and the Dock, and the music playing. Turn this off to quit instead.") } else { ("Close to the tray", "Closing the window leaves Nyckel by the clock and the music playing. Turn this off to quit instead.") };
             let r = self.setting(ui, v, &mut y, name, note, x1); if self.toggle_at(ui, v, name, r, self.cfg.tray) { self.cfg.tray = !self.cfg.tray; self.tray.show(self.cfg.tray); self.cfg.save() }
+        } else if cfg!(target_os = "linux") && self.media.door() {
+            // GNOME has no tray of its own, so this has to be asked for: the music would go on with nothing on screen.
+            let name = "Keep playing when closed"; let r = self.setting(ui, v, &mut y, name, "This desktop has no tray for an icon. Opening Nyckel again brings the window back, and so do the desktop's media controls.", x1); if self.toggle_at(ui, v, name, r, self.cfg.linger) { self.cfg.linger = !self.cfg.linger; self.cfg.save() }
         }
         if crate::launch::appimage().is_some() { let r = self.setting(ui, v, &mut y, "Show in the app launcher", "Lists Nyckel with your other apps and follows this file if you move it.", x1); if self.toggle_at(ui, v, "Show in the app launcher", r, self.cfg.listed) { self.cfg.listed = !self.cfg.listed; crate::launch::keep(self.cfg.listed); self.cfg.save() } }
 
@@ -77,7 +80,9 @@ impl App {
         if discord::known() {
             self.section(ui, v, &mut y, "Discord"); let name = "Show what you're playing";
             let r = self.setting(ui, v, &mut y, name, "Puts the song, artist, album, cover and progress on your Discord profile. Nyckel collects nothing, and who sees it is between you and Discord. Covers come from MusicBrainz and its sister sites ListenBrainz and Cover Art Archive, which see the artist, album and song.", x1); if self.toggle_at(ui, v, name, r, self.cfg.discord) { self.cfg.discord = !self.cfg.discord; self.cfg.save() }
-            let (s, note) = match self.discord.link() { Link::Off => ("", ""), Link::Open => ("Connected to Discord", "Who can see it is up to the activity settings in Discord."), Link::Closed => ("Discord isn't open", "Nyckel connects by itself once the Discord app is running on this computer."), Link::Refused => ("Discord turned Nyckel away", "Nyckel tries again in a few minutes. A newer version may be needed.") }; if !s.is_empty() { self.setting(ui, v, &mut y, s, note, x1); }
+            let (s, note) = match self.discord.link() { Link::Off => (String::new(), String::new()), Link::Open(who) => (if who.is_empty() { "Connected to Discord".into() } else { format!("Connected to Discord as {who}") }, "Who can see it is up to the activity settings in Discord.".into()), Link::Closed => ("Discord isn't open".into(), "Nyckel connects by itself once the Discord app is running on this computer.".into()), Link::Refused => ("Discord turned Nyckel away".into(), "Nyckel tries again in a few minutes. A newer version may be needed.".into()),
+                Link::Relay => ("Connected to arRPC, not to Discord itself".into(), "arRPC passes songs on to apps such as Vesktop. If nothing shows up there, turn on Rich Presence in that app's settings and make sure arRPC runs only once.".into()), Link::Unliked(why) => ("Discord doesn't show this song".into(), if why.is_empty() { "It gave no reason. Nyckel tries again with the next one.".into() } else { format!("Discord says: {why}") }) };
+            if !s.is_empty() { self.setting(ui, v, &mut y, &s, &note, x1); }
         }
 
         self.section(ui, v, &mut y, "Your year in music");

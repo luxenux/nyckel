@@ -66,6 +66,9 @@ def svg(tile, board=True, scale=1.0):
     rim = f'<path d="{path(turn(box(x, y, size - w, rad - w / 2), x, y))}" fill="none" stroke="url(#rim)" stroke-width="{w:.1f}"/>'
     letters = turn(word(x - la / 2, y - lb / 2 + g(6), lw), x, y); shade = f'<path d="{path(letters, la * 1.7, lb * 1.7)}" fill="#04161f" fill-opacity=".26"/>'
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">\n{DEFS}\n{base}{key}{rim}{shade}{solid(letters, (la, lb), "url(#ink)", (0xc9, 0x5c, 0x3e), (0x93, 0x39, 0x27))}\n</svg>\n'
+def bar():
+    """The letters by themselves, for the Mac's menu bar, which only looks at the shape."""
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 878" width="1024" height="878"><path d="{path(turn(word(512, 445, 900), 512, 439))}"/></svg>'
 def png(src, px): return subprocess.run(["rsvg-convert", "-w", str(px), "-h", str(px)], input=src.encode(), capture_output=True, check=True).stdout
 
 full, small, mac = svg(1000), svg(1024, False), svg(824); pick = lambda px, big: small if px <= 32 else big
@@ -73,6 +76,7 @@ if len(sys.argv) > 1:
     d = Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True); [(d / f"{px}.png").write_bytes(png(pick(px, full), px)) for px in (16, 24, 32, 48, 64, 128, 512)]; (d / "mac.png").write_bytes(png(mac, 512)); (d / "full.svg").write_text(full); sys.exit()
 out = root / "assets/icons"; out.mkdir(parents=True, exist_ok=True); (out / "nyckel.svg").write_text(full)
 for px in (16, 24, 32, 48, 64, 128, 256, 512): (out / f"{px}.png").write_bytes(png(pick(px, full), px))
+(out / "menubar.png").write_bytes(subprocess.run(["rsvg-convert", "-w", "42", "-h", "36"], input=bar().encode(), capture_output=True, check=True).stdout)
 # Windows: one .ico holding PNGs, which every version since Vista reads.
 ico = [(px, png(pick(px, full), px)) for px in (16, 20, 24, 32, 40, 48, 64, 128, 256)]; at = 6 + 16 * len(ico); head = struct.pack("<HHH", 0, 1, len(ico))
 for px, d in ico: head += struct.pack("<BBBBHHII", px % 256, px % 256, 0, 0, 1, 32, len(d), at); at += len(d)

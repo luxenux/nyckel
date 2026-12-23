@@ -123,13 +123,14 @@ impl Api {
     pub fn downloads_on_demand(&self, song: &Song) -> bool {
         !self.jf() && outside(&song.id)
     }
-    pub fn open_stream(&self, url: &str, downloads_on_demand: bool) -> R<ureq::http::Response<ureq::Body>> {
-        if !downloads_on_demand { return self.open(url) }
-        self.agent.get(url).config()
-            .timeout_recv_response(Some(Duration::from_secs(180)))
-            .timeout_recv_body(Some(Duration::from_secs(600)))
-            .build().call().map_err(friendly).and_then(settle)
+    /// Asks for a song and takes the answer as it is, music or not.
+    pub fn ask(&self, url: &str, downloads_on_demand: bool) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        let mut r = self.agent.get(url); if self.jf() && self.ours(url) { r = r.header("Authorization", jellyfin::identity(self)) }
+        if !downloads_on_demand { return r.call() }
+        r.config().timeout_recv_response(Some(Duration::from_secs(180))).timeout_recv_body(Some(Duration::from_secs(600))).build().call()
     }
+    /// Whether the server is reading through its music folder right now.
+    pub fn scanning(&self) -> bool { !self.jf() && self.get("getScanStatus", "").is_ok_and(|v| v["scanStatus"]["scanning"] == true) }
     fn read(&self, r: R<ureq::http::Response<ureq::Body>>) -> R<Value> {
         let body = r?.body_mut().with_config().limit(256 << 20).read_to_vec().map_err(friendly)?; let v: Value = serde_json::from_slice(&body).map_err(|_| "That address answered, but not like a Subsonic server.".to_string())?;
         let v = &v["subsonic-response"]; if v["status"] == "ok" { return Ok(v.clone()) }
@@ -262,8 +263,7 @@ impl Api {
     pub fn download(&self, x: &Song, dir: &std::path::Path) -> R<PathBuf> {
         let u = if self.jf() { format!("{}/Items/{}/Download", self.server.base, enc(&x.id)) } else { self.url("download", &format!("&id={}", enc(&x.id))) };
         let dir = dir.join(tidy(&x.artist)).join(tidy(&x.album)); let to = dir.join(format!("{:02} {}.{}", x.track, tidy(&x.title), ending(&x.suffix))); if to.exists() { return Ok(to) }
-        let disk = |e: std::io::Error| format!("Couldn't save the file: {e}"); std::fs::create_dir_all(&dir).map_err(disk)?; let part = to.with_extension("part"); let mut r = self.open(&u)?;
-        if r.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|k| k.contains("json") || k.contains("xml")) { return Err("The server doesn't allow downloads.".into()) }
+        let disk = |e: std::io::Error| format!("Couldn't save the file: {e}"); std::fs::create_dir_all(&dir).map_err(disk)?; let part = to.with_extension("part"); let mut r = Api::no_file(self.ask(&u, self.downloads_on_demand(x)).map_err(friendly)?, &x.title)?;
         let mut go = || -> std::io::Result<()> { let mut f = std::fs::File::create(&part)?; std::io::copy(&mut r.body_mut().with_config().limit(BIGGEST).reader(), &mut f)?; f.flush()?; std::fs::rename(&part, &to) }; if let Err(e) = go() { let _ = std::fs::remove_file(&part); return Err(disk(e)) } Ok(to)
     }
 }

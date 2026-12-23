@@ -3,7 +3,7 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 use crate::{app::Repeat, audio::Shared};
 use crossbeam_channel::{Sender, unbounded};
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}}};
 
 /// Something the desktop asked for. `Lost` means the tray is gone, and with it the way back to a closed window.
 #[derive(Clone, Debug)]
@@ -16,17 +16,18 @@ enum Tell { Now(Box<Now>), Jumped(f32) }
 #[cfg(target_os = "linux")]
 pub use linux::{DOOR, NAME};
 
-pub struct Media { tx: Sender<Tell>, last: Now }
+pub struct Media { tx: Sender<Tell>, last: Now, door: Arc<AtomicBool> }
 impl Media {
-    /// `raises` is whether the window can be brought to the front from here.
-    pub fn start(ctx: egui::Context, sh: Arc<Shared>, ask: Sender<Ask>, raises: bool) -> Media {
-        let (tx, told) = unbounded();
+    pub fn start(ctx: egui::Context, sh: Arc<Shared>, ask: Sender<Ask>) -> Media {
+        let (tx, told) = unbounded(); let door = Arc::<AtomicBool>::default();
         #[cfg(target_os = "linux")]
-        std::thread::Builder::new().name("media".into()).spawn(move || if let Err(e) = linux::serve(ctx, sh, told, ask, raises) { eprintln!("desktop media controls unavailable: {e}") }).expect("spawn media thread");
+        std::thread::Builder::new().name("media".into()).spawn({ let door = door.clone(); move || if let Err(e) = linux::serve(ctx, sh, told, ask, door) { eprintln!("desktop media controls unavailable: {e}") } }).expect("spawn media thread");
         #[cfg(not(target_os = "linux"))]
-        let _ = (ctx, sh, told, ask, raises);
-        Media { tx, last: Now { uid: u64::MAX, ..Default::default() } }
+        let _ = (ctx, sh, told, ask);
+        Media { tx, last: Now { uid: u64::MAX, ..Default::default() }, door }
     }
+    /// Whether starting Nyckel once more brings this one up.
+    pub fn door(&self) -> bool { self.door.load(Relaxed) }
     pub fn update(&mut self, n: Now) { if n != self.last { self.last = n.clone(); let _ = self.tx.send(Tell::Now(Box::new(n))); } }
     pub fn jumped(&self, to: f32) { let _ = self.tx.send(Tell::Jumped(to)); }
 }
@@ -66,11 +67,11 @@ mod linux {
         #[zbus(property)] fn supported_mime_types(&self) -> Vec<String> { vec![] }
     }
 
-    struct Door(Link, bool);
+    struct Door(Link);
     #[interface(name = "app.nyckel.Window")]
     impl Door {
-        /// Brings up the window if it uses this settings folder. False if it doesn't, or if the desktop won't let it.
-        fn open(&self, home: String) -> bool { let ours = self.1 && home == crate::store::config_dir().to_string_lossy(); if ours { self.0.ask(Ask::Raise) } ours }
+        /// Brings up the window if it uses this settings folder. False if it doesn't.
+        fn open(&self, home: String) -> bool { let ours = home == crate::store::config_dir().to_string_lossy(); if ours { self.0.ask(Ask::Raise) } ours }
     }
 
     struct Player(Link);
@@ -116,10 +117,10 @@ mod linux {
         }
     }
 
-    pub fn serve(ctx: egui::Context, sh: Arc<Shared>, rx: Receiver<Tell>, ask: Sender<Ask>, raises: bool) -> zbus::Result<()> {
-        let link = Link { now: Default::default(), ask, ctx, sh }; let name = NAME.to_owned(); let make = |n: String| Builder::session()?.serve_at(PATH, Root(link.clone()))?.serve_at(PATH, Player(link.clone()))?.serve_at(DOOR, Door(link.clone(), raises))?.name(n)?.build();
+    pub fn serve(ctx: egui::Context, sh: Arc<Shared>, rx: Receiver<Tell>, ask: Sender<Ask>, door: Arc<AtomicBool>) -> zbus::Result<()> {
+        let link = Link { now: Default::default(), ask, ctx, sh }; let name = NAME.to_owned(); let make = |n: String| Builder::session()?.serve_at(PATH, Root(link.clone()))?.serve_at(PATH, Player(link.clone()))?.serve_at(DOOR, Door(link.clone()))?.name(n)?.build();
         // A second window takes the numbered name the specification sets aside for that.
-        let conn = match make(name.clone()) { Err(zbus::Error::NameTaken) => make(format!("{name}.instance{}", std::process::id())), r => r }?;
+        let conn = match make(name.clone()).inspect(|_| door.store(true, Relaxed)) { Err(zbus::Error::NameTaken) => make(format!("{name}.instance{}", std::process::id())), r => r }?;
         let p = conn.object_server().interface::<_, Player>(PATH)?; let e = p.signal_emitter();
         for t in rx {
             let n = match t { Tell::Jumped(s) => { zbus::block_on(Player::seeked(e, us(s)))?; continue } Tell::Now(n) => *n }; let o = std::mem::replace(&mut *link.now.lock().unwrap(), n.clone()); let i = p.get();
