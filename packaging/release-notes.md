@@ -1,13 +1,10 @@
-Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers.
+Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers. This is a small update to [0.5.0](https://github.com/luxenux/nyckel/releases/tag/v0.5.0), which came out the same day.
 
 ## What's new
 
-- Search puts the song you typed first, forgives small typos, and no longer lists results without a name.
-- Press Enter to see everything that was found, and scroll for more. Searching never downloads anything. With Octo-Fiesta, a small cloud marks the songs you don't have yet, and playing one downloads only that song.
-- When a song ends, Nyckel only goes on to songs that are already in your library. The others wait until you pick them.
-- Discord can show what you're playing: the song, artist, album, cover and progress. It's off until you turn it on in Settings. Nyckel collects nothing. Who sees it is between you and Discord, and covers are looked up on MusicBrainz and the Cover Art Archive.
-- Every part of your year in music now plays one of your top songs. A sound button turns that off.
-- Artists and albums you don't have yet open with their name, albums and songs.
+- Discord shows the right cover for many more albums, including ones that go by a Japanese or other name elsewhere. Before, Nyckel's own icon often took its place.
+- Covers show up sooner. Nyckel now asks ListenBrainz first, a sister site of MusicBrainz that answers faster. It sees the artist and title of what you play, and only while the Discord switch is on and Discord is open.
+- If you skipped 0.5.0, you also get better search, what you're playing on Discord, and a top song for every part of your year in music.
 
 ## Installation
 
