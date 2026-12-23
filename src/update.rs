@@ -85,7 +85,9 @@ fn swap(new: &Path, at: &Path) -> R<()> {
     if let Err(e) = go() { let _ = fs::remove_file(&next); return Err(disk(e)) }
     let old = if cfg!(windows) { Some(aside(at)?) } else { None }; fs::rename(&next, at).map_err(|e| { if let Some(o) = &old { let _ = fs::rename(o, at); } let _ = fs::remove_file(&next); disk(e) })
 }
-fn unpack(file: &Path, dir: &Path) -> R<()> { let tar = if cfg!(windows) { env::var_os("SystemRoot").map_or("tar.exe".into(), |r| PathBuf::from(r).join("System32/tar.exe")) } else { "tar".into() }; run(Command::new(tar).arg("-xf").arg(file).arg("-C").arg(dir)) }
+/// A program that comes with the system, by its full path. By name alone, Windows would first look beside Nyckel itself.
+fn tool(name: &str) -> PathBuf { if cfg!(windows) { env::var_os("SystemRoot").map_or("C:/Windows".into(), PathBuf::from).join("System32").join(name) } else { let dirs: &[&str] = if cfg!(target_os = "macos") { &["/usr/bin", "/bin"] } else { &[] }; dirs.iter().map(|d| Path::new(d).join(name)).find(|p| p.is_file()).unwrap_or(name.into()) } }
+fn unpack(file: &Path, dir: &Path) -> R<()> { let tar = tool(if cfg!(windows) { "tar.exe" } else { "tar" }); run(Command::new(tar).arg("-xf").arg(file).arg("-C").arg(dir)) }
 #[cfg(unix)]
 fn root() -> bool { use std::os::unix::fs::MetadataExt; fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0) }
 #[cfg(not(unix))]
@@ -95,7 +97,7 @@ struct Job { base: String, agent: ureq::Agent, how: How, have: String, dir: Path
 impl Job {
     fn new(set: impl Fn(State) + Send + 'static) -> Job {
         // Trials use a pretend GitHub, which can only be on this very computer.
-        let base = env::var("NYCKEL_UPDATE_FROM").ok().filter(|u| u.starts_with("http://127.0.0.1:")).unwrap_or_else(|| REPO.into());
+        let base = env::var("NYCKEL_UPDATE_FROM").ok().filter(|u| u.strip_prefix("http://127.0.0.1:").is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))).unwrap_or_else(|| REPO.into());
         Job::from(base, How::find(), crate::store::cache_dir().join("updates").join(std::process::id().to_string()), set)
     }
     fn from(base: String, how: How, dir: PathBuf, set: impl Fn(State) + Send + 'static) -> Job {
@@ -114,11 +116,14 @@ impl Job {
     fn sums(&self, version: &str) -> R<String> { self.get(version, "SHA256SUMS")?.body_mut().with_config().limit(1 << 16).read_to_string().map_err(Self::trouble) }
     /// A version to move to. One that isn't out for this system yet doesn't count.
     fn find(&self) -> R<Option<String>> { let v = self.latest()?; if !newer(&v, &self.have) { return Ok(None) } Ok(match self.how.file() { Some(f) => sum(&self.sums(&v)?, &f).map(|_| v), None => Some(v) }) }
-    fn fetch(&self, version: &str) -> R<PathBuf> {
+    /// Downloads this system's file and checks it. It comes with a hold on it: as long as that lasts, Windows lets nobody
+    /// change the file, so what gets installed is what was checked.
+    fn fetch(&self, version: &str) -> R<(PathBuf, fs::File)> {
         let name = self.how.file().ok_or("This copy can't replace itself.")?; let sums = self.sums(version)?; let want = sum(&sums, &name).ok_or("This version isn't out for your system yet.")?;
-        fs::create_dir_all(&self.dir).map_err(disk)?; let to = self.dir.join(&name); let mut f = fs::File::create(&to).map_err(disk)?; let mut hash = Sha256::new(); let mut r = self.get(version, &name)?; let mut body = r.body_mut().with_config().limit(256 << 20).reader(); let mut b = vec![0u8; 1 << 16];
-        loop { let n = body.read(&mut b).map_err(|_| "The download was cut off.".to_string())?; if n == 0 { break } hash.update(&b[..n]); f.write_all(&b[..n]).map_err(disk)? } f.sync_all().map_err(disk)?;
-        let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect(); if !got.eq_ignore_ascii_case(want) { return Err("The download was damaged, so it wasn't used.".into()) } Ok(to)
+        fs::create_dir_all(&self.dir).map_err(disk)?; let to = self.dir.join(&name); let mut f = fs::File::create(&to).map_err(disk)?; let mut r = self.get(version, &name)?; let mut body = r.body_mut().with_config().limit(256 << 20).reader(); let mut b = vec![0u8; 1 << 16];
+        loop { let n = body.read(&mut b).map_err(|_| "The download was cut off.".to_string())?; if n == 0 { break } f.write_all(&b[..n]).map_err(disk)? } f.sync_all().map_err(disk)?; drop(f);
+        let mut o = fs::File::options(); o.read(true); #[cfg(windows)] { use std::os::windows::fs::OpenOptionsExt; o.share_mode(1); } let mut f = o.open(&to).map_err(disk)?; let mut hash = Sha256::new(); loop { let n = f.read(&mut b).map_err(disk)?; if n == 0 { break } hash.update(&b[..n]) }
+        let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect(); if !got.eq_ignore_ascii_case(want) { return Err("The download was damaged, so it wasn't used.".into()) } Ok((to, f))
     }
     /// Puts a fetched version in place. False means that whoever was asked for a password said no.
     fn place(&self, file: &Path) -> R<bool> {
@@ -131,9 +136,9 @@ impl Job {
             How::Setup(_) => run(Command::new(file).args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/FORCECLOSEAPPLICATIONS", "/relaunch=1"]))?,
             How::Bundle(app) => {
                 let (disk_at, beside) = (self.dir.join("disk"), |n: &str| app.with_file_name(n)); let (new, old) = (beside(".Nyckel-new.app"), beside(".Nyckel-old.app")); for d in [&new, &old] { let _ = fs::remove_dir_all(d); } fs::create_dir_all(&disk_at).map_err(disk)?;
-                run(Command::new("hdiutil").args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"]).arg(&disk_at).arg(file))?;
-                let r = run(Command::new("ditto").arg(disk_at.join("Nyckel.app")).arg(&new)).and_then(|_| run(Command::new("codesign").args(["--verify", "--strict"]).arg(&new))).and_then(|_| { fs::rename(app, &old).map_err(disk)?; fs::rename(&new, app).map_err(|e| { let _ = fs::rename(&old, app); disk(e) }) });
-                let _ = run(Command::new("hdiutil").args(["detach", "-force"]).arg(&disk_at)); for d in [&new, &old] { let _ = fs::remove_dir_all(d); } r?
+                run(Command::new(tool("hdiutil")).args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"]).arg(&disk_at).arg(file))?;
+                let r = run(Command::new(tool("ditto")).arg(disk_at.join("Nyckel.app")).arg(&new)).and_then(|_| run(Command::new(tool("codesign")).args(["--verify", "--strict"]).arg(&new))).and_then(|_| { fs::rename(app, &old).map_err(disk)?; fs::rename(&new, app).map_err(|e| { let _ = fs::rename(&old, app); disk(e) }) });
+                let _ = run(Command::new(tool("hdiutil")).args(["detach", "-force"]).arg(&disk_at)); for d in [&new, &old] { let _ = fs::remove_dir_all(d); } r?
             }
             How::Package(p) => {
                 let zypper = Path::new("/usr/bin/zypper").exists(); let with: &[&str] = match p { Pack::Deb => &["apt-get", "install", "-y"], Pack::Arch => &["pacman", "-U", "--noconfirm"], Pack::Rpm if zypper => &["zypper", "--non-interactive", "install", "--allow-unsigned-rpm"], Pack::Rpm => &["dnf", "install", "-y"] };
@@ -147,7 +152,7 @@ impl Job {
     }
     fn look(&mut self) { (self.set)(State::Looking); match self.find() { Err(e) => { eprintln!("could not look for updates: {e}"); (self.set)(State::Failed(None, e)) } Ok(None) => (self.set)(if self.have == VERSION { State::Current } else { State::Ready(self.have.clone()) }), Ok(Some(v)) if self.how.quiet() => self.install(v), Ok(Some(v)) => (self.set)(State::Offer(v)) } }
     fn install(&mut self, v: String) {
-        (self.set)(State::Fetching(v.clone())); let r = self.fetch(&v).and_then(|f| self.place(&f)); let _ = fs::remove_dir_all(&self.dir);
+        (self.set)(State::Fetching(v.clone())); let r = self.fetch(&v).and_then(|(f, _hold)| self.place(&f)); let _ = fs::remove_dir_all(&self.dir);
         (self.set)(match r { Ok(true) => { self.have = v.clone(); State::Ready(v) } Ok(false) => State::Offer(v), Err(e) => { eprintln!("could not update to {v}: {e}"); State::Failed(Some(v), e) } })
     }
     /// Clears away what earlier updates left: old programs that were still running then, and downloads that were cut short.
@@ -191,7 +196,7 @@ pub fn now() -> i32 {
 }
 /// Opens Nyckel again, once this one is about to close.
 pub fn relaunch() {
-    let how = How::find(); let mut c = match &how { How::AppImage(f) => Command::new(f), How::Bundle(b) => { let mut c = Command::new("open"); c.arg("-n").arg(b); c } _ => Command::new(exe()) }; for v in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] { c.env_remove(v); }
+    let how = How::find(); let mut c = match &how { How::AppImage(f) => Command::new(f), How::Bundle(b) => { let mut c = Command::new(tool("open")); c.arg("-n").arg(b); c } _ => Command::new(exe()) }; for v in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] { c.env_remove(v); }
     #[cfg(unix)] { use std::os::unix::process::CommandExt; c.process_group(0); } let _ = c.stdin(std::process::Stdio::null()).spawn();
 }
 /// The page of one version, or of the newest.
@@ -205,7 +210,7 @@ pub fn release_changes() -> impl Iterator<Item = &'static str> {
     lines.map(str::trim).take_while(move |line| !has_section || !line.starts_with("## ")).filter(|line| !line.is_empty())
 }
 /// Opens a page in the browser.
-pub fn browse(url: &str) { let mut c = if cfg!(windows) { let mut c = Command::new("rundll32"); c.arg("url.dll,FileProtocolHandler"); c } else { Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }) }; c.arg(url); thread::spawn(move || { let _ = run(&mut c); }); }
+pub fn browse(url: &str) { let mut c = if cfg!(windows) { let mut c = Command::new(tool("rundll32.exe")); c.arg("url.dll,FileProtocolHandler"); c } else { Command::new(tool(if cfg!(target_os = "macos") { "open" } else { "xdg-open" })) }; c.arg(url); thread::spawn(move || { let _ = run(&mut c); }); }
 
 #[cfg(test)]
 mod tests {

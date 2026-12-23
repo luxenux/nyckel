@@ -1,7 +1,7 @@
 //! Drawing primitives shared by every screen: type, icons, covers as physical slabs, and controls
 //! moulded from the background. One rule throughout: what you point at swells, what is active is
 //! pressed in, and the one main action is a raised piece in the accent colour.
-use crate::{color::{Theme, alpha, lerp}, gl::{self, Soft}, motion::*};
+use crate::{color::{Theme, alpha, lerp}, gl::{self, Soft}, motion::*, script};
 use egui::{epaint::{Mesh, RectShape, Vertex, text::{LayoutJob, TextFormat, TextWrapping, VariationCoords}}, *};
 use egui::accesskit::{Action, ActionData, Live, Node, Toggled};
 use std::{cell::{Cell, RefCell}, collections::HashSet, sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}}};
@@ -10,9 +10,10 @@ pub use egui::Role;
 pub use egui_phosphor::regular as ic;
 pub const FILL: &str = "fill";
 
+pub const RUBIK: &[u8] = include_bytes!("../assets/Rubik.ttf");
 pub fn fonts() -> FontDefinitions {
     let mut f = FontDefinitions::empty();
-    let mut rubik = FontData::from_static(include_bytes!("../assets/Rubik.ttf"));
+    let mut rubik = FontData::from_static(RUBIK);
     rubik.tweak.coords = VariationCoords::new([(b"wght", 430.0)]);
     f.font_data.insert("rubik".into(), Arc::new(rubik));
     f.font_data.insert("icon".into(), Arc::new(egui_phosphor::Variant::Regular.font_data()));
@@ -26,7 +27,7 @@ pub fn fonts() -> FontDefinitions {
 /// Text in a given size and variable-font weight, wrapped to `rows` lines and elided with an ellipsis.
 pub fn layout(p: &Painter, s: &str, size: f32, weight: f32, color: Color32, max: f32, rows: usize) -> Arc<Galley> {
     let fmt = TextFormat {
-        font_id: FontId::proportional(size), color, coords: VariationCoords::new([(b"wght", (weight / 20.0).round() * 20.0)]),
+        font_id: FontId::new(size, script::face(s, weight)), color, coords: VariationCoords::new([(b"wght", (weight / 20.0).round() * 20.0)]),
         // Large type is set tighter, small type slightly looser.
         extra_letter_spacing: if size > 26.0 { -size * 0.018 } else if size < 14.0 { 0.15 } else { 0.0 },
         line_height: Some(size * if size > 26.0 { 1.08 } else { 1.3 }), ..Default::default()
@@ -264,6 +265,6 @@ pub fn switch(ui: &Ui, p: &Painter, m: &mut Motion, th: &Theme, id: Id, name: &s
 #[allow(clippy::too_many_arguments)]
 pub fn input(ui: &mut Ui, id: Id, name: &str, r: Rect, buf: &mut String, size: f32, weight: f32, th: &Theme, secret: bool) -> Response {
     let r = Rect::from_center_size(r.center(), vec2(r.width(), size * 1.4)); ui.visuals_mut().selection.bg_fill = alpha(th.accent, 0.4); ui.visuals_mut().text_cursor.stroke = Stroke::new((size * 0.08).max(2.0), th.mark); let c = th.text;
-    let mut bold = move |ui: &Ui, s: &dyn TextBuffer, _: f32| { let fmt = TextFormat { font_id: FontId::proportional(size), color: c, coords: VariationCoords::new([(b"wght", weight)]), ..Default::default() }; let mut j = LayoutJob::single_section(s.as_str().to_owned(), fmt); j.wrap.max_width = f32::INFINITY; ui.painter().layout_job(j) };
+    let mut bold = move |ui: &Ui, s: &dyn TextBuffer, _: f32| { let fmt = TextFormat { font_id: FontId::new(size, script::face(s.as_str(), weight)), color: c, coords: VariationCoords::new([(b"wght", weight)]), ..Default::default() }; let mut j = LayoutJob::single_section(s.as_str().to_owned(), fmt); j.wrap.max_width = f32::INFINITY; ui.painter().layout_job(j) };
     let e = TextEdit::singleline(buf).id(id).password(secret).frame(Frame::NONE).margin(Margin::ZERO).font(FontId::proportional(size)).text_color(th.text).desired_width(r.width()).align(Align2::LEFT_CENTER); let e = ui.put(r, if secret { e } else { e.layouter(&mut bold) }); if reader() { ui.ctx().accesskit_node_builder(id, |n| n.set_label(name.to_owned())); } e
 }

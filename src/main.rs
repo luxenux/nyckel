@@ -11,6 +11,7 @@ mod discord;
 mod eq;
 mod find;
 mod gl;
+mod guard;
 mod jellyfin;
 mod launch;
 #[cfg(test)]
@@ -23,6 +24,7 @@ mod pages;
 mod player;
 mod rate;
 mod rooms;
+mod script;
 mod sing;
 mod store;
 mod tray;
@@ -32,7 +34,7 @@ mod widgets;
 mod year;
 
 fn main() -> eframe::Result {
-    update::exe();
+    guard::install(); update::exe();
     match std::env::args().nth(1).as_deref() { Some("--version") => { println!("Nyckel {}", update::VERSION); return Ok(()) } Some("--update") => std::process::exit(update::now()), _ => {} }
     if !cfg!(feature = "capture") && tray::already() { return Ok(()) }
     let size = std::env::var("NYCKEL_SIZE").ok().and_then(|s| { let (w, h) = s.split_once('x')?; Some([w.parse().ok()?, h.parse().ok()?]) }).unwrap_or([1440.0, 900.0]);
@@ -42,8 +44,8 @@ fn main() -> eframe::Result {
         multisampling: 0,
         depth_buffer: 0,
         stencil_buffer: 0,
-        // Rubik covers Latin, Cyrillic and Hebrew; anything else comes from the system's own fonts.
-        system_font_fallback: true,
+        // `script` does this, with one font per line instead of one per letter.
+        system_font_fallback: false,
         ..Default::default()
     };
     let ran = eframe::run_native("nyckel", opts, Box::new(|cc| { #[cfg(feature = "capture")] if let Some(z) = std::env::var("NYCKEL_ZOOM").ok().and_then(|z| z.parse().ok()) { cc.egui_ctx.set_zoom_factor(z) } Ok(Box::new(app::App::new(cc))) }));

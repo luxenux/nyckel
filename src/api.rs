@@ -1,9 +1,9 @@
 //! One interface over two kinds of music server: Subsonic (Navidrome and friends) and Jellyfin.
 //! Blocking, called from worker threads only.
-use crate::{jellyfin, lyrics::{self, Lyrics}, store::{self, Server}};
+use crate::{jellyfin, lyrics::{self, Lyrics}, script, store::{self, Server}};
 use md5::{Digest, Md5};
 use serde_json::{Value, json};
-use std::{io::{Read, Write}, path::PathBuf, sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}}, time::Duration};
+use std::{io::Write, net::{Ipv4Addr, Ipv6Addr}, path::PathBuf, sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Kind { #[default] Subsonic, Jellyfin }
@@ -35,7 +35,10 @@ pub type Visitor = (String, Vec<Arc<Album>>, Vec<Arc<Song>>);
 /// Octo-Fiesta gives everything that isn't in the library yet an id of its own kind.
 pub fn outside(id: &str) -> bool { id.strip_prefix("ext-").is_some_and(|id| id.split_once('-').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())) }
 
+/// What a server said about an album or a song. Its names belong together, which helps to choose their font.
+impl Album { pub fn known(self) -> Arc<Album> { script::together(&[&self.name, &self.artist]); Arc::new(self) } }
 impl Song {
+    pub fn known(mut self) -> Arc<Song> { self.secs = self.secs.clamp(0.0, 1e6); script::together(&[&self.title, &self.artist, &self.album]); Arc::new(self) }
     pub fn to_json(&self) -> Value { json!({ "id": self.id, "title": self.title, "artist": self.artist, "artistId": self.artist_id, "album": self.album, "albumId": self.album_id, "coverArt": self.cover, "duration": self.secs, "track": self.track, "suffix": self.suffix, "genre": self.genre, "userRating": self.rating, "starred": if self.starred { json!("yes") } else { Value::Null }, "replayGain": { "trackGain": self.gain, "albumGain": self.album_gain }, "live": self.live }) }
     pub fn from_json(v: &Value) -> Arc<Song> { let mut x = Arc::unwrap_or_clone(song(v)); x.live = s(v, "live"); Arc::new(x) }
 }
@@ -49,21 +52,24 @@ pub(crate) fn n(v: &Value, k: &str) -> u32 { v[k].as_u64().unwrap_or(0) as u32 }
 pub(crate) fn list<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> { v[k].as_array().into_iter().flatten() }
 fn album(v: &Value) -> Arc<Album> {
     let mut genres: Vec<String> = list(v, "genres").map(|g| s(g, "name")).filter(|g| !g.is_empty()).collect(); if genres.is_empty() && v["genre"].is_string() { genres.push(s(v, "genre")) }
-    Arc::new(Album { id: s(v, "id"), name: s(v, "name"), artist: s(v, "artist").trim_start_matches("🎵 ").into(), artist_id: s(v, "artistId"), cover: s(v, "coverArt"), year: n(v, "year"), songs: n(v, "songCount"), secs: n(v, "duration"), created: s(v, "created"), genres, starred: v["starred"].is_string(), rating: n(v, "userRating").min(5) as u8, mbid: s(v, "musicBrainzId") })
+    Album { id: s(v, "id"), name: s(v, "name"), artist: s(v, "artist").trim_start_matches("🎵 ").into(), artist_id: s(v, "artistId"), cover: s(v, "coverArt"), year: n(v, "year"), songs: n(v, "songCount"), secs: n(v, "duration"), created: s(v, "created"), genres, starred: v["starred"].is_string(), rating: n(v, "userRating").min(5) as u8, mbid: s(v, "musicBrainzId") }.known()
 }
-fn song(v: &Value) -> Arc<Song> { let gain = |k: &str| v["replayGain"][k].as_f64().unwrap_or(0.0) as f32; Arc::new(Song { id: s(v, "id"), title: s(v, "title"), artist: s(v, "artist"), artist_id: s(v, "artistId"), album: s(v, "album"), album_id: s(v, "albumId"), cover: s(v, "coverArt"), secs: v["duration"].as_f64().unwrap_or(0.0) as f32, track: n(v, "track"), starred: v["starred"].is_string(), suffix: s(v, "suffix"), gain: gain("trackGain"), album_gain: gain("albumGain"), rating: n(v, "userRating").min(5) as u8, genre: s(v, "genre"), ..Default::default() }) }
+fn song(v: &Value) -> Arc<Song> { let gain = |k: &str| v["replayGain"][k].as_f64().unwrap_or(0.0) as f32; Song { id: s(v, "id"), title: s(v, "title"), artist: s(v, "artist"), artist_id: s(v, "artistId"), album: s(v, "album"), album_id: s(v, "albumId"), cover: s(v, "coverArt"), secs: v["duration"].as_f64().unwrap_or(0.0) as f32, track: n(v, "track"), starred: v["starred"].is_string(), suffix: s(v, "suffix"), gain: gain("trackGain"), album_gain: gain("albumGain"), rating: n(v, "userRating").min(5) as u8, genre: s(v, "genre"), ..Default::default() }.known() }
 fn counted(v: &Value) -> Count { let by = list(v, "artists").next().map(|a| s(a, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| s(v, "artist")); Count { song: song(v), by, year: n(v, "year"), plays: n(v, "playCount"), last: s(v, "played"), added: s(v, "created") } }
 fn artist(v: &Value) -> Artist { Artist { id: s(v, "id"), name: s(v, "name"), albums: n(v, "albumCount"), cover: s(v, "coverArt") } }
 pub fn enc(t: &str) -> String { t.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 pub fn random_hex(bytes: usize) -> String {
-    let mut seed = vec![0u8; bytes];
-    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut seed)).is_err() { let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos().to_le_bytes(); for (i, b) in seed.iter_mut().enumerate() { *b = t[i % 16].wrapping_add(i as u8) } }
+    let mut seed = vec![0u8; bytes]; getrandom::fill(&mut seed).expect("the system has random numbers");
     seed.iter().map(|b| format!("{b:02x}")).collect()
 }
 /// Addresses that can only be on your own network, where plain http is normal.
 fn at_home(host: &str) -> bool {
-    let h = host.split(['/', ':']).next().unwrap_or(""); let v4: Vec<u8> = h.split('.').filter_map(|x| x.parse().ok()).collect();
-    h == "localhost" || !h.contains('.') || [".local", ".lan", ".home", ".home.arpa", ".internal"].iter().any(|t| h.ends_with(t)) || v4.len() == 4 && matches!((v4[0], v4[1]), (127, _) | (10, _) | (192, 168) | (172, 16..=31) | (100, 64..=127))
+    // Only whole numbers count as such: 192.168.1.5.example.com can be anywhere.
+    let near = |a: Ipv4Addr| a.is_loopback() || a.is_private() || a.is_link_local() || matches!(a.octets(), [100, 64..=127, ..]);
+    let h = host.split('/').next().unwrap_or("").to_ascii_lowercase(); if h.contains('@') { return false }
+    if let Some(a) = h.strip_prefix('[').and_then(|h| h.split(']').next()) { return a.parse::<Ipv6Addr>().is_ok_and(|a| a.to_ipv4_mapped().map_or(a.is_loopback() || a.is_unique_local() || a.is_unicast_link_local(), near)) }
+    let h = h.split(':').next().unwrap_or(""); if let Ok(a) = h.parse() { return near(a) }
+    !h.contains('.') || [".local", ".lan", ".home", ".home.arpa", ".internal"].iter().any(|t| h.ends_with(t))
 }
 /// The full addresses to try for one that was typed in. Only a server at home is tried without encryption.
 fn ways(base: &str) -> Vec<String> { let base = base.trim().trim_end_matches('/'); if base.contains("://") { vec![base.into()] } else if at_home(base) { vec![format!("https://{base}"), format!("http://{base}")] } else { vec![format!("https://{base}")] } }
@@ -103,10 +109,12 @@ impl Api {
     // ---- transport ---------------------------------------------------------------------------------
     pub fn url(&self, method: &str, args: &str) -> String { format!("{}/rest/{method}?{}{args}", self.server.base, self.auth()) }
     fn auth(&self) -> String { format!("u={}&t={}&s={}&v=1.16.1&c=Nyckel&f=json", enc(&self.server.user), self.server.token, self.server.salt) }
+    /// Whether an address is on the server itself, and not on one whose name merely starts the same.
+    fn ours(&self, url: &str) -> bool { url.strip_prefix(&self.server.base).is_some_and(|r| r.is_empty() || r.starts_with(['/', '?'])) }
     /// Credentials only ever travel to the server they belong to.
     pub fn send(&self, method: &str, url: &str, head: &[(&str, &str)], body: Option<String>) -> R<ureq::http::Response<ureq::Body>> {
         let mut r = ureq::http::Request::builder().method(method).uri(url); for (k, v) in head { r = r.header(*k, *v) }
-        if self.jf() && url.starts_with(&self.server.base) { r = r.header("Authorization", jellyfin::identity(self)) }
+        if self.jf() && self.ours(url) { r = r.header("Authorization", jellyfin::identity(self)) }
         let bad = |_| "That address isn't valid.".to_string();
         match body { Some(b) => self.agent.run(r.body(b).map_err(bad)?), None => self.agent.run(r.body(()).map_err(bad)?) }.map_err(friendly).and_then(settle)
     }
@@ -133,8 +141,8 @@ impl Api {
 
     // ---- library -------------------------------------------------------------------------------------
     pub fn all_albums(&self) -> R<Vec<Arc<Album>>> {
-        if self.jf() { return jellyfin::all_albums(self) } let mut out = vec![];
-        loop { let v = self.get("getAlbumList2", &format!("&type=alphabeticalByName&size=500&offset={}", out.len()))?; let page: Vec<_> = list(&v["albumList2"], "album").map(album).collect(); let k = page.len(); out.extend(page); if k < 500 { return Ok(out) } }
+        if self.jf() { return jellyfin::all_albums(self) }
+        collect(|x: &Album| &x.id, |at, n| Ok(list(&self.get("getAlbumList2", &format!("&type=alphabeticalByName&size={n}&offset={at}"))?["albumList2"], "album").map(album).collect()))
     }
     pub fn album_ids(&self, kind: &str, size: u32) -> R<Vec<String>> { if self.jf() { return jellyfin::album_ids(self, kind, size) } Ok(list(&self.get("getAlbumList2", &format!("&type={kind}&size={size}"))?["albumList2"], "album").map(|v| s(v, "id")).collect()) }
     pub fn album_songs(&self, id: &str) -> R<Vec<Arc<Song>>> {
@@ -252,27 +260,35 @@ impl Api {
     }
     /// Saves the original file and says where it went.
     pub fn download(&self, x: &Song, dir: &std::path::Path) -> R<PathBuf> {
-        let u = if self.jf() { format!("{}/Items/{}/Download", self.server.base, enc(&x.id)) } else { self.url("download", &format!("&id={}", enc(&x.id))) }; let tidy = |t: &str| { let t: String = t.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect(); let t = t.trim().trim_start_matches('.').to_owned(); if t.is_empty() { "Unknown".into() } else { t } };
-        let dir = dir.join(tidy(&x.artist)).join(tidy(&x.album)); let to = dir.join(format!("{:02} {}.{}", x.track, tidy(&x.title), if x.suffix.is_empty() { "mp3" } else { &x.suffix })); if to.exists() { return Ok(to) }
+        let u = if self.jf() { format!("{}/Items/{}/Download", self.server.base, enc(&x.id)) } else { self.url("download", &format!("&id={}", enc(&x.id))) };
+        let dir = dir.join(tidy(&x.artist)).join(tidy(&x.album)); let to = dir.join(format!("{:02} {}.{}", x.track, tidy(&x.title), ending(&x.suffix))); if to.exists() { return Ok(to) }
         let disk = |e: std::io::Error| format!("Couldn't save the file: {e}"); std::fs::create_dir_all(&dir).map_err(disk)?; let part = to.with_extension("part"); let mut r = self.open(&u)?;
         if r.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|k| k.contains("json") || k.contains("xml")) { return Err("The server doesn't allow downloads.".into()) }
-        let mut go = || -> std::io::Result<()> { let mut f = std::fs::File::create(&part)?; std::io::copy(&mut r.body_mut().as_reader(), &mut f)?; f.flush()?; std::fs::rename(&part, &to) }; if let Err(e) = go() { let _ = std::fs::remove_file(&part); return Err(disk(e)) } Ok(to)
+        let mut go = || -> std::io::Result<()> { let mut f = std::fs::File::create(&part)?; std::io::copy(&mut r.body_mut().with_config().limit(BIGGEST).reader(), &mut f)?; f.flush()?; std::fs::rename(&part, &to) }; if let Err(e) = go() { let _ = std::fs::remove_file(&part); return Err(disk(e)) } Ok(to)
     }
 }
 
-/// A server may repeat a page if it ignores offsets. Stop once a page adds no songs.
-pub(crate) fn collect_songs(mut page: impl FnMut(usize, u32) -> R<Vec<Arc<Song>>>) -> R<Vec<Arc<Song>>> {
-    const COUNT: u32 = 500;
-    let (mut songs, mut seen, mut offset) = (Vec::new(), std::collections::HashSet::new(), 0);
-    loop {
-        let rows = page(offset, COUNT)?;
-        let count = rows.len();
-        let before = songs.len();
-        songs.extend(rows.into_iter().filter(|song| seen.insert(song.id.clone())));
-        if count < COUNT as usize || songs.len() == before { return Ok(songs) }
-        offset += count;
-    }
+/// No song is bigger than this, so nothing a server sends can fill up the disk.
+pub const BIGGEST: u64 = 8 << 30;
+/// A name from the server as the name of a file or folder: nothing in it leads elsewhere, on any system.
+fn tidy(t: &str) -> String {
+    let t: String = t.chars().filter(|c| !matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')).map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
+    // Most disks take 255 bytes. Windows drops dots and spaces at the end, and keeps a few names for itself.
+    let t = t.trim().trim_start_matches('.'); let t = t[..t.floor_char_boundary(180)].trim_end_matches(['.', ' ']).trim_start(); if t.is_empty() { return "Unknown".into() }
+    let first = t.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase(); let taken = ["CON", "PRN", "AUX", "NUL"].contains(&&*first) || first.strip_prefix("COM").or(first.strip_prefix("LPT")).is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n)); if taken { format!("_{t}") } else { t.into() }
 }
+/// How a downloaded song may end. The server names the format, and a file that isn't music must not pass for a program.
+fn ending(suffix: &str) -> String {
+    const MUSIC: [&str; 45] = ["mp3", "flac", "m4a", "aac", "ogg", "oga", "opus", "wav", "wave", "aiff", "aif", "aifc", "alac", "mp4", "m4b", "m4r", "mov", "mp2", "mp1", "mpa", "wma", "asf", "ape", "wv", "tta", "tak", "mpc", "mka", "webm", "weba", "dsf", "dff", "ac3", "eac3", "ec3", "dts", "caf", "amr", "au", "spx", "shn", "ofr", "mid", "midi", "3gp"];
+    let s = suffix.to_ascii_lowercase(); if s.is_empty() { "mp3".into() } else if MUSIC.contains(&&*s) { s } else { "audio".into() }
+}
+
+/// All pages of a list. A server may repeat a page if it ignores offsets, so this stops once one adds nothing new.
+pub(crate) fn collect<T>(id: impl Fn(&T) -> &String, mut page: impl FnMut(usize, u32) -> R<Vec<Arc<T>>>) -> R<Vec<Arc<T>>> {
+    const COUNT: u32 = 500; let (mut all, mut seen, mut offset) = (Vec::new(), std::collections::HashSet::new(), 0);
+    loop { let rows = page(offset, COUNT)?; let (count, before) = (rows.len(), all.len()); all.extend(rows.into_iter().filter(|x| seen.insert(id(x).clone()))); if count < COUNT as usize || all.len() == before { return Ok(all) } offset += count }
+}
+pub(crate) fn collect_songs(page: impl FnMut(usize, u32) -> R<Vec<Arc<Song>>>) -> R<Vec<Arc<Song>>> { collect(|x: &Song| &x.id, page) }
 pub(crate) fn collect_counts(mut page: impl FnMut(usize, usize) -> R<Vec<Count>>) -> R<Vec<Count>> {
     let (mut out, mut seen, mut at) = (vec![], std::collections::HashSet::new(), 0);
     loop { let rows = page(at, 500)?; let (n, was) = (rows.len(), seen.len()); out.extend(rows.into_iter().filter(|c| seen.insert(c.song.id.clone()) && c.plays > 0)); if n < 500 || seen.len() == was { return Ok(out) } at += n }
@@ -321,11 +337,23 @@ mod tests {
         assert_eq!(songs.len(), 500);
     }
     #[test]
-    fn plain_http_only_at_home() { for h in ["localhost:4533", "192.168.1.4", "10.0.0.2:80/music", "nas", "music.local", "172.20.1.1", "100.101.1.2"] { assert!(at_home(h), "{h}") } for h in ["music.example.com", "8.8.8.8", "172.32.0.1", "192.169.1.1", "local.example.org:4533"] { assert!(!at_home(h), "{h}") } }
+    fn plain_http_only_at_home() { for h in ["localhost:4533", "LOCALHOST", "Music.Local:80", "[::1]:4533", "[fe80::1]", "[fd12:3456::1]:80/music", "[::ffff:192.168.1.4]", "169.254.3.4", "192.168.1.4", "10.0.0.2:80/music", "nas", "music.local", "172.20.1.1", "100.101.1.2"] { assert!(at_home(h), "{h}") } for h in ["music.example.com", "8.8.8.8", "172.32.0.1", "192.169.1.1", "local.example.org:4533", "192.168.1.5.example.com", "10.0.0.1.nip.io:4533", "127.0.0.1.example.com", "[2001:db8::1]:4533", "[::ffff:8.8.8.8]", "localhost:80@example.com", "10.0.0.1@example.com"] { assert!(!at_home(h), "{h}") } }
+    #[test]
+    fn a_sign_in_goes_to_its_own_server_only() { let mut a = Api::new(Server::default(), "x".into(), Arc::default()); a.server.base = "https://music.example.com".into(); for u in ["https://music.example.com", "https://music.example.com/Items?a=b", "https://music.example.com?x"] { assert!(a.ours(u), "{u}") } for u in ["https://music.example.com.evil.test/x", "https://music.example.com:8443/x", "https://music.example.com@evil.test/", "http://music.example.com/x", "https://evil.test/https://music.example.com/"] { assert!(!a.ours(u), "{u}") } }
+    /// A server can call a song and its format anything. The file stays in its folder, and can't be a program.
+    #[test]
+    fn downloads_stay_where_they_belong() {
+        for (is, t) in [("Slow Water", "Slow Water"), ("AC/DC", "AC_DC"), ("..", "Unknown"), ("../../x", "_.._x"), ("..\\..\\x", "_.._x"), ("C:\\x", "C__x"), ("a\0b\nc", "a_b_c"), ("", "Unknown"), ("x. .", "x"), ("CON", "_CON"), ("nul.txt", "_nul.txt"), ("Com1", "_Com1"), ("Concert", "Concert"), ("COM", "COM"), ("...And Justice", "And Justice"), ("a\u{202E}3pm.exe", "a3pm.exe"), ("影の縁", "影の縁")] { assert_eq!(tidy(is), t, "{is:?}") } assert!(tidy(&"影".repeat(500)).len() <= 180);
+        for (is, e) in [("mp3", "mp3"), ("FLAC", "flac"), ("", "mp3"), ("opus", "opus"), ("exe", "audio"), ("lnk", "audio"), ("desktop", "audio"), ("mp3/../../x", "audio"), ("\\..\\..\\Startup\\x.bat", "audio"), ("mp3 ", "audio"), ("mp3:x", "audio")] { assert_eq!(ending(is), e, "{is:?}") }
+    }
+    #[test]
+    fn a_server_that_repeats_itself_is_not_asked_forever() { let row = |i: usize| Arc::new(Album { id: format!("a{i}"), ..Default::default() }); let mut trips = 0; let l = collect(|x: &Album| &x.id, |_, n| { trips += 1; assert!(trips < 4); Ok((0..n as usize).map(row).collect()) }).unwrap(); assert_eq!((l.len(), trips), (500, 2)); }
+    #[test]
+    fn random_numbers_are_random() { let v: std::collections::HashSet<String> = (0..200).map(|_| random_hex(12)).collect(); assert!(v.len() == 200 && v.iter().all(|x| x.len() == 24)); }
     /// A server that answers each request with whatever `say` returns for its first line.
     /// Reads all it is sent before it answers. Hanging up on something unread can cut the answer short too.
     fn pretend(say: fn(&str) -> (u16, &'static str)) -> String {
-        use std::io::{BufRead, BufReader}; let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let at = format!("http://{}", l.local_addr().unwrap());
+        use std::io::{BufRead, BufReader, Read}; let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let at = format!("http://{}", l.local_addr().unwrap());
         std::thread::spawn(move || for c in l.incoming() {
             let mut c = c.unwrap(); let mut r = BufReader::new(c.try_clone().unwrap()); let head: Vec<String> = r.by_ref().lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
             let sent = head.iter().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok()).unwrap_or(0); let _ = r.read_exact(&mut vec![0; sent]);

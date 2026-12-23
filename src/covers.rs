@@ -83,6 +83,8 @@ impl Covers {
 
 /// A cover for something drawn outside the window. Waits for the server if it has to.
 pub fn picture(api: &Api, id: &str) -> Option<ColorImage> { if id.is_empty() { return None } load(api, &(id.to_owned(), Size::L)).map(|x| x.0) }
+/// Opens a picture from the server, unless it would take far more memory than a cover should.
+fn decode(b: &[u8]) -> Option<image::DynamicImage> { let mut r = image::ImageReader::new(std::io::Cursor::new(b)).with_guessed_format().ok()?; let mut l = image::Limits::default(); l.max_alloc = Some(256 << 20); r.limits(l); crate::guard::safely(|| r.decode().ok()).flatten() }
 fn load(api: &Api, (id, size): &Key) -> Option<(ColorImage, Palette)> {
     let disk = disk_cache();
     let account = api.server.key();
@@ -90,12 +92,12 @@ fn load(api: &Api, (id, size): &Key) -> Option<(ColorImage, Palette)> {
     for candidate in [Size::S, Size::M, Size::L].map(|s| s as u32).into_iter().filter(|&s| s >= px) {
         let path = store::cover_path(&account, id, candidate);
         let Some(bytes) = disk.lock().unwrap().read(&path) else { continue };
-        if let Ok(img) = image::load_from_memory(&bytes) { return Some(cover_image(img, px)) }
+        if let Some(img) = decode(&bytes) { return Some(cover_image(img, px)) }
         disk.lock().unwrap().remove(&path);
     }
 
     let bytes = api.cover(id, px).ok()?;
-    let img = image::load_from_memory(&bytes).ok()?;
+    let img = decode(&bytes)?;
     let path = store::cover_path(&account, id, px);
     if bytes.len() <= MAX_CACHED_COVER && img.width().max(img.height()) <= px * 3 / 2 {
         disk.lock().unwrap().write(&path, &bytes);
