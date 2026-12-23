@@ -196,6 +196,14 @@ pub fn relaunch() {
 }
 /// The page of one version, or of the newest.
 pub fn page(version: Option<&str>) -> String { version.map_or(format!("{REPO}/releases/latest"), |v| format!("{REPO}/releases/tag/v{v}")) }
+/// The complete changes for this build, also used in the published release notes.
+pub fn release_changes() -> impl Iterator<Item = &'static str> {
+    const NOTES: &str = include_str!("../packaging/release-notes.md");
+    let mut lines = NOTES.lines();
+    let has_section = lines.by_ref().any(|line| line.trim() == "## What's new");
+    if !has_section { lines = NOTES.lines(); }
+    lines.map(str::trim).take_while(move |line| !has_section || !line.starts_with("## ")).filter(|line| !line.is_empty())
+}
 /// Opens a page in the browser.
 pub fn browse(url: &str) { let mut c = if cfg!(windows) { let mut c = Command::new("rundll32"); c.arg("url.dll,FileProtocolHandler"); c } else { Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }) }; c.arg(url); thread::spawn(move || { let _ = run(&mut c); }); }
 

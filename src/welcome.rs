@@ -39,7 +39,7 @@ impl App {
         self.lettering(ui, &p, shown, if old.is_some() { 0.0 } else { since }, gone, size, pos2(x0 - size * if big { 0.057 } else { 0.035 }, top)); gl::relief(&p, &th, w, if big { th.accent } else { th.text }, lamp, if big { 24.0 } else { 9.0 });
 
         // Then whatever answers it.
-        let e = if old.is_some() { 1.0 - gone } else { self.m.enter(since + 0.22, 0) }; let live = old.is_none() && !self.login.busy; let p = self.layer(ui, e); let rise = if old.is_some() { 0.0 } else { (1.0 - e) * 34.0 };
+        let e = if old.is_some() { 1.0 - gone } else { self.m.enter(since + 0.22, 0) }; let live = old.is_none() && !self.login.busy && !self.covered(); let p = self.layer(ui, e); let rise = if old.is_some() { 0.0 } else { (1.0 - e) * 34.0 };
         if let Some(b) = step.before().filter(|_| old.is_none() || was != Some(Step::Hello)) { let c = pos2(x0 + 26.0, 62.0); if round_btn(ui, &p, &mut self.m, &th, Id::unique("ask-back"), "Back", c, 50.0, ic::ARROW_LEFT, 20.0, th.text, 1.0, None, live).click { if self.login.adding && step == Step::Server { self.welcome = false; self.login.adding = false; self.ctx.set_fonts(fonts()) } else { self.ask(b) } } }
         let small = (w.width() * 0.108).min(w.height() * 0.185); let y = (w.height() * 0.135 + small * 2.0 + 74.0).max(w.height() * 0.585) + rise;
         match shown {

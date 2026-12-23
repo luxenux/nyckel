@@ -1,11 +1,12 @@
 Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers.
 
-**New in 0.3.1**
+## What's new
 
-- Octo-Fiesta downloads finish before playback starts. Nyckel reports an interrupted download so you can retry the track.
-- Recently Played updates as soon as a song starts.
-- Previously loaded library tabs reopen with their content. Cover art stays on disk within a 128 MiB cache that removes the least recently used covers first.
-- Artist and genre pages show playable songs below their albums.
+- Fixed a crash that could happen when clearing a search with results.
+- Enter submits your search and keeps the results visible. Use the arrow keys and Enter to open or play a result.
+- What's new shows the release notes inside Nyckel, even offline. Reopen them from Settings or choose Learn more to visit the GitHub release.
+
+## Installation
 
 If you have 0.2.0 or 0.2.1, download this version from the list below. Starting with 0.3.0, you can check for updates in Settings.
 

@@ -79,6 +79,10 @@ impl App {
         if pill_btn(ui, &v.p, &mut self.m, &th, Id::unique("account-add"), pos2(v.r.left(), y + 12.0), ic::PLUS, "Add another server", false, live).0.click { self.add_server() } y += 76.0;
 
         self.updates(ui, v, &mut y, x1);
+        if pill_btn(ui, &v.p, &mut self.m, &th, Id::unique("settings-whats-new"), pos2(v.r.left(), y), "", "What's new", false, live).0.click {
+            self.open_sheet(Dialog::WhatsNew, String::new(), String::new());
+        }
+        y += 64.0;
 
         self.section(ui, v, &mut y, "Keyboard"); let half = KEYS.len() / 2; let w = (x1 - v.r.left() - 40.0) * 0.5;
         for (i, (k, what)) in KEYS.iter().enumerate() { let at = pos2(v.r.left() + (i / half) as f32 * (w + 40.0), y + 26.0 + (i % half) as f32 * 46.0); let g = layout(&v.p, k, 13.5, 620.0, th.text, 220.0, 1); let b = Rect::from_min_size(at - vec2(0.0, 17.0), g.size() + vec2(24.0, 0.0)).with_max_y(at.y + 17.0); mould(&v.p, &th, b, 12.0, 0.8, 3.0); v.p.galley(b.center() - g.size() * 0.5, g, th.text); text(&v.p, pos2(b.right() + 14.0, at.y), Align2::LEFT_CENTER, what, 15.0, 430.0, th.text2); say(ui, Id::unique(("keys", i)), b.with_max_x(b.right() + 160.0), Role::Label, &format!("{k}: {what}")) }

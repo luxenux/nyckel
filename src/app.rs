@@ -12,7 +12,7 @@ pub const CHUNK: usize = 200;
 
 type Res<T> = Result<T, String>;
 pub enum Msg {
-    In(Res<Api>), Albums(Res<Vec<Arc<Album>>>), Artists(Res<Option<Vec<Artist>>>), Genres(Res<Option<Vec<Genre>>>), Stations(Res<Vec<Station>>), Playlists(Res<Vec<Playlist>>), Newest(Vec<String>), Recent(Res<Vec<String>>), Random(Vec<Arc<Song>>), Tracks(Page, Res<Vec<Arc<Song>>>), Songs(usize, Res<Vec<Arc<Song>>>), Found(String, Res<Found>), Lyrics(String, Lyrics), Done(Res<()>),
+    In(Res<Api>), Albums(Res<Vec<Arc<Album>>>), Artists(Res<Option<Vec<Artist>>>), Genres(Res<Option<Vec<Genre>>>), Stations(Res<Vec<Station>>), Playlists(Res<Vec<Playlist>>), Newest(Vec<String>), Recent(Res<Vec<String>>), Random(Vec<Arc<Song>>), Tracks(Page, Res<Vec<Arc<Song>>>), Songs(usize, Res<Vec<Arc<Song>>>), Found(u64, Res<Found>), Lyrics(String, Lyrics), Done(Res<()>),
     /// Something finished that is worth a line on screen.
     Said(Res<String>),
     /// Songs to start playing.
@@ -58,7 +58,15 @@ pub enum Sleep { At(Instant), Song }
 #[derive(Default)]
 pub struct Scroll { pub y: Spring, pub to: f32, pub max: f32, pub seen: f64 }
 #[derive(Default)]
-pub struct Search { pub open: bool, pub q: String, pub sent: String, pub typed: f64, pub res: Found, pub sel: usize }
+pub struct Search {
+    pub open: bool,
+    pub q: String,
+    pub sent: String,
+    pub typed: f64,
+    pub serial: u64,
+    pub result: Option<Res<Found>>,
+    pub sel: Option<usize>,
+}
 /// `adding` means another account is being added while one is already signed in.
 #[derive(Default)]
 pub struct Login { pub url: String, pub user: String, pub pass: String, pub busy: bool, pub busy_at: f64, pub error: Option<String>, pub step: Step, pub was: Option<Step>, pub at: f64, pub focus: bool, pub first: bool, pub adding: bool }
@@ -200,7 +208,13 @@ impl App {
                         Err(e) => { self.lib.songs_failed.insert(k); self.note(e) }
                     }
                 }
-                Msg::Found(q, r) => if q == self.search.sent { match r { Ok(f) => { self.search.res = f; self.search.sel = 0 } Err(e) => self.note(e) } },
+                Msg::Found(serial, r) => {
+                    let search = &mut self.search;
+                    if search.open && serial == search.serial && !search.sent.is_empty() && search.sent == search.q.trim() {
+                        search.result = Some(r);
+                        search.sel = None;
+                    }
+                }
                 Msg::Lyrics(id, l) => if self.song().is_some_and(|s| s.id == id) { self.lyrics = Some((id, Arc::new(l))) }, Msg::Done(Ok(())) => {} Msg::Done(Err(e)) => self.note(e), Msg::Said(r) => self.note(r.unwrap_or_else(|e| e)),
                 Msg::Mix(r) => match r { Ok(v) => { self.shuffle = false; self.play_all(&v, 0, false) } Err(e) => self.note(e) }, Msg::Line(r, next) => match r { Ok(v) => self.enqueue_all(&v, next), Err(e) => self.note(e) }, Msg::Pick(r, what) => match r { Ok(v) => self.pick_list(v.iter().map(|s| s.id.clone()).collect(), what), Err(e) => self.note(e) },
                 Msg::Changed(id, again, r, text) => { match r { Ok(()) => { if again { self.forget(&Page::List(id)) } if !text.is_empty() { self.note(text) } } Err(e) => { self.note(e); self.forget(&Page::List(id)) } } self.net.go(|a| Msg::Playlists(a.playlists())) }
@@ -413,7 +427,7 @@ impl App {
         }
         self.song().map(|s| self.art(&s))
     }
-    pub fn open_search(&mut self) { self.search = Search { open: true, ..Default::default() } }
+    pub fn open_search(&mut self) { self.search = Search { open: true, serial: self.search.serial, ..Default::default() } }
     fn keys(&mut self, ui: &Ui) {
         let typing = ui.ctx().text_edit_focused(); let focused = ui.memory(|m| m.focused().is_some());
         let (mut k, mut esc, mut set) = (false, false, false); ui.input_mut(|i| { k = i.consume_key(Modifiers::COMMAND, Key::K) || i.consume_key(Modifiers::COMMAND, Key::F); set = i.consume_key(Modifiers::COMMAND, Key::Comma); esc = i.key_pressed(Key::Escape) });
@@ -476,7 +490,13 @@ impl eframe::App for App {
         let sid = Id::unique("stage"); let st = self.m.flag(sid, self.stage && self.signed_in && self.song().is_some(), FLOW).clamp(0.0, 1.0); let t = self.m.now as f32 * 0.0 + self.drift(); let cols: [Lab; 4] = std::array::from_fn(|i| self.th.bg[i].mix(self.th.stage[i], st));
         let p = ui.painter().with_clip_rect(self.win); gl::field(&p, Field { cols, time: t, energy: if calm { 0.0 } else { self.spec.bass * mix(0.5, 1.0, st) }, mouse: self.mouse });
 
-        if self.welcome { self.welcome_ui(ui) } else {
+        if self.welcome {
+            if self.sheet.is_some() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) { self.close_sheet(); }
+            hush(self.sheet.is_some());
+            self.welcome_ui(ui);
+            hush(false);
+            self.sheet_ui(ui);
+        } else {
             // Whatever is covered by something else keeps quiet for screen readers.
             let (menu, sheet, over) = (self.menu.is_some(), self.sheet.is_some(), self.covered()); hush(over || self.stage); self.pages_ui(ui, st); self.dock_ui(ui, st); self.queue_ui(ui); hush(over); self.player_ui(ui, st); if self.stage { self.queue_panel(ui) }
             hush(menu || sheet); self.search_ui(ui); hush(menu); self.sheet_ui(ui); hush(false); self.menu_ui(ui); self.tip_ui(ui)
