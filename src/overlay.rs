@@ -1,5 +1,5 @@
 //! Everything that floats above the pages: dock, search, menus, dialogs, toasts, and what they do.
-use crate::{api::*, app::*, color::{alpha, lerp}, covers::Size, motion::*, store, widgets::*};
+use crate::{api::*, app::*, color::{alpha, lerp}, covers::Size, motion::*, store, update::{State, VERSION}, widgets::*};
 use egui::*;
 use std::{sync::Arc, time::{Duration, Instant}};
 
@@ -153,6 +153,22 @@ impl App {
             Dialog::DropStation(x) => { let id = x.id.clone(); self.lib.stations.retain(|s| s.id != id); self.net.edit(move |n| Msg::Stations(n.delete_station(&id).and_then(|_| n.stations()))) }
             Dialog::Leave(i) => self.sign_out(*i), Dialog::Pick(..) => {}
         } Ok(())
+    }
+
+    /// The card in the corner that says there is a new version, and offers the next step.
+    pub fn notice_ui(&mut self, ui: &mut Ui) {
+        let Some((s, at, till)) = self.notice.clone() else { return }; let left = (till - self.now) as f32; if left < -0.3 { self.notice = None; return } let a = if self.m.reduce { 1.0 } else { ease_out(((self.now - at) as f32 / 0.5).min(1.0)) } * (1.0 + left.min(0.0) / 0.3); if a < 1.0 { self.m.moving = true } else if left.is_finite() { self.ctx.request_repaint_after_secs(left + 0.01) }
+        let by_hand = self.up.as_ref().is_some_and(|u| u.by_hand()); let asks = if cfg!(windows) { "Windows will ask for permission." } else { "Your system will ask for your password." }; let (title, more, go) = match &s {
+            State::Ready(v) => (format!("Nyckel {v} is ready"), "It also opens the next time you start.".to_owned(), "Restart"), State::Updated => (format!("Nyckel is now {VERSION}"), "See what changed in this version.".into(), "What's new"),
+            State::Offer(v) if by_hand => (format!("Nyckel {v} is out"), "This copy can't replace itself.".into(), "Get it"), State::Offer(v) => (format!("Nyckel {v} is out"), asks.into(), "Update"),
+            State::Fetching(v) => (format!("Installing Nyckel {v}"), "The music keeps playing.".into(), ""), State::Failed(Some(v), e) => (format!("Nyckel {v} didn't install"), e.clone(), "Get it"), _ => { self.notice = None; return }
+        };
+        let p = self.layer(ui, a); let th = self.th; let live = !self.covered() && left > 0.0; let most = 290.0; let tg = layout(&p, &title, 17.0, 760.0, th.text, most, 1); let mg = layout(&p, &more, 14.0, 430.0, th.text2, most, 3); let tw = tg.size().x.max(mg.size().x); let bw = if go.is_empty() { 0.0 } else { pill_w(&p, "", go, 42.0) + 14.0 }; let h = tg.size().y + mg.size().y + 5.0 + 34.0;
+        let r = Rect::from_min_size(pos2(self.win.right() - 26.0 - (26.0 + tw + 22.0 + bw + 32.0 + 16.0), 24.0 - 34.0 * (1.0 - a)), vec2(26.0 + tw + 22.0 + bw + 32.0 + 16.0, h.max(74.0))); sheet(&p, &th, r, 28.0, 16.0); block(ui, "notice", r); announce(ui, Id::unique("notice"), Rect::from_min_size(r.min, vec2(tw + 26.0, r.height())), &format!("{title}. {more}"), false);
+        let y = r.center().y - (tg.size().y + mg.size().y + 5.0) * 0.5; let x = r.left() + 26.0; let th_y = tg.size().y; p.galley(pos2(x, y), tg, th.text); p.galley(pos2(x, y + th_y + 5.0), mg, th.text2); let id = Id::unique("notice-go"); let c = pos2(r.right() - 16.0 - 16.0, r.center().y);
+        let done = !go.is_empty() && big_pill(ui, &p, &mut self.m, &th, id, pos2(c.x - 16.0 - bw, r.center().y - 21.0), "", go, 42.0, true, live).0.click; let shut = round_btn(ui, &p, &mut self.m, &th, id.with("x"), "Close", c, 32.0, ic::X, 15.0, th.text2, 0.0, None, live).click;
+        if done { match (&s, &self.up) { (State::Ready(_), _) => self.restart(), (State::Offer(v), Some(u)) if !by_hand => u.install(v.clone()), (State::Offer(v) | State::Failed(Some(v), _), _) => crate::update::browse(&crate::update::page(Some(v))), _ => crate::update::browse(&crate::update::page(Some(VERSION))) } }
+        if (done || shut) && let Some(n) = &mut self.notice && n.0 == s { n.2 = self.now }
     }
 
     pub fn toast_ui(&mut self, ui: &mut Ui) {

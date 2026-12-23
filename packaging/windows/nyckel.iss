@@ -44,3 +44,15 @@ Name: "{autodesktop}\Nyckel"; Filename: "{app}\nyckel.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\nyckel.exe"; Description: "{cm:LaunchProgram,Nyckel}"; Flags: nowait postinstall skipifsilent
+; Nyckel passes /relaunch=1 when an update has to close it first.
+Filename: "{app}\nyckel.exe"; Flags: nowait runasoriginaluser; Check: Relaunch
+
+[UninstallDelete]
+; The program an update replaced while it was running. Nyckel removes it at the next start; this is for when there is none.
+Type: files; Name: "{app}\nyckel.old-*.exe"
+
+[Code]
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;

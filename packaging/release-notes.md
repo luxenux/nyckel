@@ -1,6 +1,8 @@
 Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers.
 
-**Fixed in 0.2.1:** some servers couldn't be added. Nyckel went back to the address and said "Your sign-in has expired", even the first time you signed in.
+**New in 0.3.0:** Nyckel updates itself. It asks GitHub for a new version when it starts, installs it in the background and is up to date the next time you open it. You can turn that off in Settings.
+
+If you have 0.2.0 or 0.2.1, download this version yourself once. From here on, updates come by themselves.
 
 **Which file do I need?**
 

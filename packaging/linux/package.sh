@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Turns target/release/nyckel into every Linux download.   usage: package.sh OUT_DIR
+# Set VERSION to give the packages another version than the program's, for trying updates.
 # Needs nfpm and appimagetool in PATH, and the AppImage runtime's path in RUNTIME.
 set -euo pipefail
 cd "$(dirname "$0")/../.."; out=$(realpath -m "$1"); mkdir -p "$out"
 arch=$(uname -m); case $arch in x86_64) deb=amd64;; aarch64) deb=arm64;; *) echo "no packages for $arch" >&2; exit 1;; esac
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1); export VERSION NFPM_ARCH=$deb
+VERSION=${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}; export VERSION NFPM_ARCH=$deb
 python3 packaging/licenses.py target/THIRD-PARTY.txt
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 

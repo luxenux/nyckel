@@ -56,10 +56,14 @@ jobs:
           get "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-${{ matrix.arch }}" runtime ${{ matrix.runtime_sha }}
           tar xzf nfpm.tar.gz nfpm; chmod +x nfpm appimagetool
           echo "$PWD" >> "$GITHUB_PATH"; echo "RUNTIME=$PWD/runtime" >> "$GITHUB_ENV"
-      - run: cargo build --release --locked --features portable
+      - run: cargo build --release --locked --features portable,updates
       - run: packaging/linux/package.sh out
+      # The same again as a version 99 with a few bytes added to the program, to try updating to.
+      - run: printf next >> target/release/nyckel && VERSION=99.0.0 packaging/linux/package.sh next && cp packaging/pretend-release.py next/ && truncate -s -4 target/release/nyckel
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "linux-${{ matrix.arch }}", path: out/, if-no-files-found: error, compression-level: 0 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "next-linux-${{ matrix.arch }}", path: next/, if-no-files-found: error, compression-level: 0, retention-days: 3 }
 
   windows:
     name: Windows
@@ -67,18 +71,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --release --locked
+      - run: cargo build --release --locked --features updates
       - name: Make the installer and the portable zip
         shell: bash
         run: |
           python packaging/licenses.py target/THIRD-PARTY.txt
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           iscc=$(command -v iscc || echo "/c/Program Files (x86)/Inno Setup 6/ISCC.exe")
-          MSYS2_ARG_CONV_EXCL='*' "$iscc" /Qp "/DVersion=$version" 'packaging\windows\nyckel.iss'
-          mkdir -p portable/Nyckel; cp target/release/nyckel.exe portable/Nyckel/Nyckel.exe; cp LICENSE portable/Nyckel/License.txt; cp target/THIRD-PARTY.txt "portable/Nyckel/Third-party licenses.txt"
-          (cd portable && 7z a -bso0 ../out/Nyckel-windows-portable.zip Nyckel); ls -l out
+          pack() {
+            MSYS2_ARG_CONV_EXCL='*' "$iscc" /Qp "/DVersion=$1" 'packaging\windows\nyckel.iss'
+            rm -rf portable; mkdir -p portable/Nyckel; cp target/release/nyckel.exe portable/Nyckel/Nyckel.exe; cp LICENSE portable/Nyckel/License.txt; cp target/THIRD-PARTY.txt "portable/Nyckel/Third-party licenses.txt"
+            (cd portable && 7z a -bso0 ../out/Nyckel-windows-portable.zip Nyckel); ls -l out
+          }
+          # First a version 99 with a few bytes added to the program, to try updating to. Then the real one.
+          cp target/release/nyckel.exe real.exe; printf next >> target/release/nyckel.exe; pack 99.0.0; mv out next; cp packaging/pretend-release.py next/; mv real.exe target/release/nyckel.exe; pack "$version"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: windows, path: out/, if-no-files-found: error, compression-level: 0 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: next-windows, path: next/, if-no-files-found: error, compression-level: 0, retention-days: 3 }
 
   macos:
     name: macOS
@@ -89,8 +99,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked
       - run: packaging/macos/build.sh out
+      - run: VERSION=99.0.0 packaging/macos/build.sh next && cp packaging/pretend-release.py next/ # to try updating to
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: macos, path: out/, if-no-files-found: error, compression-level: 0 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: next-macos, path: next/, if-no-files-found: error, compression-level: 0, retention-days: 3 }
 
   # ---- every download, on a system that has never seen it ------------------------------------------------
   try-package:
@@ -102,16 +115,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Debian 12, image: "debian:12", install: "apt-get update -q && apt-get install -qy --no-install-recommends ./dl/nyckel_amd64.deb", extra: "apt-get install -qy --no-install-recommends xvfb libgl1-mesa-dri imagemagick desktop-file-utils procps" }
-          - { name: Ubuntu 24.04, image: "ubuntu:24.04", install: "apt-get update -q && apt-get install -qy --no-install-recommends ./dl/nyckel_amd64.deb", extra: "apt-get install -qy --no-install-recommends xvfb libgl1-mesa-dri imagemagick desktop-file-utils procps" }
-          - { name: Fedora, image: "fedora:latest", install: "dnf install -qy --setopt=install_weak_deps=False ./dl/nyckel.x86_64.rpm", extra: "dnf install -qy --setopt=install_weak_deps=False xorg-x11-server-Xvfb mesa-dri-drivers ImageMagick desktop-file-utils procps-ng" }
-          - { name: openSUSE, image: "opensuse/tumbleweed:latest", install: "zypper -nq --no-gpg-checks install --no-recommends --allow-unsigned-rpm ./dl/nyckel.x86_64.rpm", extra: "zypper -nq install --no-recommends xorg-x11-server-Xvfb Mesa-dri ImageMagick desktop-file-utils procps" }
-          - { name: Arch, image: "archlinux:latest", install: "pacman -Syu --noconfirm --needed >/dev/null && pacman -U --noconfirm ./dl/nyckel-x86_64.pkg.tar.zst", extra: "pacman -S --noconfirm --needed xorg-server-xvfb mesa imagemagick desktop-file-utils procps-ng >/dev/null" }
+          - { name: Debian 12, image: "debian:12", install: "apt-get update -q && apt-get install -qy --no-install-recommends ./dl/nyckel_amd64.deb", extra: "apt-get install -qy --no-install-recommends xvfb libgl1-mesa-dri imagemagick desktop-file-utils procps python3" }
+          - { name: Ubuntu 24.04, image: "ubuntu:24.04", install: "apt-get update -q && apt-get install -qy --no-install-recommends ./dl/nyckel_amd64.deb", extra: "apt-get install -qy --no-install-recommends xvfb libgl1-mesa-dri imagemagick desktop-file-utils procps python3" }
+          - { name: Fedora, image: "fedora:latest", install: "dnf install -qy --setopt=install_weak_deps=False ./dl/nyckel.x86_64.rpm", extra: "dnf install -qy --setopt=install_weak_deps=False xorg-x11-server-Xvfb mesa-dri-drivers ImageMagick desktop-file-utils procps-ng python3" }
+          - { name: openSUSE, image: "opensuse/tumbleweed:latest", install: "zypper -nq --no-gpg-checks install --no-recommends --allow-unsigned-rpm ./dl/nyckel.x86_64.rpm", extra: "zypper -nq install --no-recommends xorg-x11-server-Xvfb Mesa-dri ImageMagick desktop-file-utils procps python3" }
+          - { name: Arch, image: "archlinux:latest", install: "pacman -Syu --noconfirm --needed >/dev/null && pacman -U --noconfirm ./dl/nyckel-x86_64.pkg.tar.zst", extra: "pacman -S --noconfirm --needed xorg-server-xvfb mesa imagemagick desktop-file-utils procps-ng python >/dev/null" }
     steps:
       - if: startsWith(matrix.image, 'opensuse')
         run: zypper -nq install --no-recommends tar gzip
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: linux-x86_64, path: dl }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: next-linux-x86_64, path: next }
       - run: ${{ matrix.install }}
       - name: Check that the package brought every library along
         run: |
@@ -125,6 +140,11 @@ jobs:
           DISPLAY=:9 nyckel > log.txt 2>&1 & p=$!; sleep 9
           kill -0 $p || { cat log.txt; exit 1; }
           DISPLAY=:9 import -window root shot.png || DISPLAY=:9 magick import -window root shot.png; colors=$( (identify -format %k shot.png || magick identify -format %k shot.png) 2>/dev/null); echo "colours on screen: $colors"; cat log.txt; kill $p; test "$colors" -gt 200
+      - name: Update it
+        run: |
+          have() { dpkg-query -W -f '${Version}\n' nyckel 2>/dev/null || rpm -q --qf '%{VERSION}\n' nyckel 2>/dev/null || pacman -Q nyckel; }
+          python3 next/pretend-release.py 99.0.0 next & sleep 2
+          have; NYCKEL_UPDATE_FROM=http://127.0.0.1:8099 nyckel --update; have; have | grep -q 99.0.0; test "$(tail -c4 /usr/bin/nyckel)" = next; nyckel --version
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "shot-${{ matrix.name }}", path: shot.png }
@@ -142,6 +162,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: "linux-${{ matrix.arch }}", path: dl }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "next-linux-${{ matrix.arch }}", path: next }
       - run: sudo apt-get update -q && sudo apt-get install -qy xvfb fuse3 desktop-file-utils imagemagick libasound2t64 libgl1 libegl1 libgl1-mesa-dri libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 libx11-xcb1
       - name: Start it, and find it in the app launcher
         run: |
@@ -151,13 +173,22 @@ jobs:
           cat "$e"; desktop-file-validate "$e"; grep -qF "Exec=\"$f\"" "$e"; test -s "$HOME/.local/share/icons/hicolor/256x256/apps/nyckel.png"; test "$(identify -format %k shot.png)" -gt 200
           # the entry itself starts it
           gio launch "$e" >/dev/null 2>&1 & sleep 6; pgrep -x nyckel; pkill -x nyckel
+      - name: See it update itself while it is open
+        run: |
+          f="$HOME/My Apps/Nyckel.AppImage"; Xvfb :7 -screen 0 1440x900x24 >/dev/null 2>&1 & export DISPLAY=:7; python3 next/pretend-release.py 99.0.0 next & sleep 2
+          NYCKEL_UPDATE_FROM=http://127.0.0.1:8099 "$f" > log.txt 2>&1 &
+          for i in $(seq 40); do cmp -s "$f" next/Nyckel-*.AppImage && break; sleep 1; done; cat log.txt; cmp "$f" next/Nyckel-*.AppImage; test -x "$f"; ls -A "$HOME/My Apps"; test "$(ls -A "$HOME/My Apps" | wc -l)" = 1
+          sleep 2; import -window root shot-update.png; pgrep -x nyckel; pkill -x nyckel; sleep 1
+          "$f" & sleep 6; pgrep -x nyckel; pkill -x nyckel; pkill -f pretend-release
       - name: Install from the plain archive
         run: |
           rm -rf ~/.local/share/applications ~/.local/share/icons; tar xzf dl/nyckel-linux-*.tar.gz; ./nyckel/install.sh; desktop-file-validate ~/.local/share/applications/nyckel.desktop
-          Xvfb :8 -screen 0 1440x900x24 >/dev/null 2>&1 & sleep 1; DISPLAY=:8 ~/.local/bin/nyckel & sleep 5; pgrep -x nyckel; pkill -x nyckel; ./nyckel/install.sh --uninstall; test ! -e ~/.local/bin/nyckel
+          Xvfb :8 -screen 0 1440x900x24 >/dev/null 2>&1 & sleep 1; python3 next/pretend-release.py 99.0.0 next & sleep 2; export DISPLAY=:8; NYCKEL_UPDATE_FROM=http://127.0.0.1:8099 ~/.local/bin/nyckel &
+          for i in $(seq 40); do test "$(tail -c4 ~/.local/bin/nyckel | tr -d '\0')" = next && break; sleep 1; done; test "$(tail -c4 ~/.local/bin/nyckel | tr -d '\0')" = next; sleep 1; pgrep -x nyckel; pkill -x nyckel; sleep 1
+          ~/.local/bin/nyckel & sleep 5; pgrep -x nyckel; pkill -x nyckel; ./nyckel/install.sh --uninstall; test ! -e ~/.local/bin/nyckel
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: "shot-AppImage-${{ matrix.arch }}", path: shot.png }
+        with: { name: "shot-AppImage-${{ matrix.arch }}", path: "shot*.png" }
 
   try-windows:
     name: Try the Windows installer
@@ -166,6 +197,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: windows, path: dl }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: next-windows, path: next }
       - name: Install it, find it in the Start menu and start it
         shell: pwsh
         run: |
@@ -193,7 +226,26 @@ jobs:
           }
           "window: $($p.MainWindowTitle), $([int]($p.WorkingSet64/1MB)) MB"
           if ($p.MainWindowTitle -notlike 'Nyckel*') { throw 'no window' }
-          Stop-Process $p; Start-Sleep 1; Remove-Item "$app\opengl32.dll", "$app\libgallium_wgl.dll", "$app\dxil.dll" -ErrorAction SilentlyContinue
+          Stop-Process $p; Start-Sleep 1
+
+          # It updates itself while it is open, and stays open.
+          $hub = Start-Process python -ArgumentList 'next\pretend-release.py', '99.0.0', 'next' -PassThru -WindowStyle Hidden; Start-Sleep 2; $env:NYCKEL_UPDATE_FROM = 'http://127.0.0.1:8099'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{A9EB3920-9017-456F-8CC8-B9A9660C7212}_is1'
+          function Next($f) { (Test-Path $f) -and ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f)[-4..-1]) -eq 'next') }
+          Start-Process $link; foreach ($i in 1..60) { if ((Next "$app\nyckel.exe") -and (Get-ItemProperty $key).DisplayVersion -eq '99.0.0') { break }; Start-Sleep 1 }; Start-Sleep 3; Shot shot-update.png
+          Get-ChildItem $app | Format-Table Name, Length; "installed: $((Get-ItemProperty $key).DisplayVersion)"
+          if (!(Next "$app\nyckel.exe")) { throw 'did not update itself' }; if ((Get-ItemProperty $key).DisplayVersion -ne '99.0.0') { throw 'Windows still lists the old version' }
+          $p = Get-Process nyckel* -ErrorAction SilentlyContinue; if (!$p) { throw 'closed while updating' }; Stop-Process $p; Start-Sleep 1; $env:NYCKEL_UPDATE_FROM = ''
+          # The next start is the new version, which clears the old one away.
+          Start-Process $link; Start-Sleep 8; $p = Get-Process nyckel; if (Get-ChildItem "$app\nyckel.old-*") { throw 'the old program is still there' }
+          # An update that can't work around an open Nyckel closes it and opens the new one.
+          Start-Process -Wait dl\Nyckel-Setup.exe -ArgumentList '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/FORCECLOSEAPPLICATIONS', '/relaunch=1'; Start-Sleep 5; $q = Get-Process nyckel
+          "before: $($p.Id), after: $($q.Id)"; if ($q.Id -eq $p.Id -or (Next "$app\nyckel.exe")) { throw 'was not opened again' }; Stop-Process $q; Start-Sleep 1
+          # The portable one.
+          Expand-Archive dl\Nyckel-windows-portable.zip 'My Apps'; $env:NYCKEL_UPDATE_FROM = 'http://127.0.0.1:8099'; $x = Start-Process -Wait -PassThru 'My Apps\Nyckel\Nyckel.exe' -ArgumentList '--update'; $env:NYCKEL_UPDATE_FROM = ''
+          Get-ChildItem 'My Apps\Nyckel' | Format-Table Name, Length; if ($x.ExitCode -ne 0 -or !(Next "$PWD\My Apps\Nyckel\Nyckel.exe")) { throw 'the portable one did not update' }; Stop-Process $hub
+
+          Remove-Item "$app\opengl32.dll", "$app\libgallium_wgl.dll", "$app\dxil.dll" -ErrorAction SilentlyContinue
           Start-Process -Wait "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES'; Start-Sleep 2
           if ((Test-Path $link) -or (Test-Path "$app\nyckel.exe")) { throw 'uninstalling left something behind' }
       - if: always()
@@ -213,6 +265,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: macos, path: dl }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: next-macos, path: next }
       - name: Copy it to Applications and start it
         run: |
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" dl/Nyckel.dmg; ls -l "$RUNNER_TEMP/dmg"; cp -R "$RUNNER_TEMP/dmg/Nyckel.app" /Applications/; hdiutil detach "$RUNNER_TEMP/dmg"
@@ -220,9 +274,15 @@ jobs:
           /Applications/Nyckel.app/Contents/MacOS/nyckel > log.txt 2>&1 & sleep 12; screencapture -x shot.png || true; cat log.txt; pgrep -x nyckel; pkill -x nyckel; sleep 1
           open -a Nyckel; sleep 6; pgrep -x nyckel
           mdls -name kMDItemDisplayName -name kMDItemKind /Applications/Nyckel.app || true
+      - name: See it update itself while it is open
+        run: |
+          pkill -x nyckel || true; sleep 1; app=/Applications/Nyckel.app; is() { plutil -extract CFBundleShortVersionString raw $app/Contents/Info.plist; }; is; python3 next/pretend-release.py 99.0.0 next & sleep 2
+          NYCKEL_UPDATE_FROM=http://127.0.0.1:8099 $app/Contents/MacOS/nyckel > log.txt 2>&1 &
+          for i in $(seq 60); do test "$(is)" = 99.0.0 && break; sleep 1; done; cat log.txt; is; test "$(is)" = 99.0.0; codesign --verify --strict --verbose $app; sleep 3; ls -A /Applications | grep -i nyckel; test "$(ls -A /Applications | grep -ci nyckel)" = 1; hdiutil info | grep -i nyckel && exit 1
+          screencapture -x shot-update.png || true; pgrep -x nyckel; pkill -x nyckel; sleep 1; open -a Nyckel; sleep 6; pgrep -x nyckel
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: "shot-macOS-${{ matrix.short }}", path: shot.png }
+        with: { name: "shot-macOS-${{ matrix.short }}", path: "shot*.png" }
 
   release:
     name: Release
@@ -257,4 +317,5 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ github.ref_name }}" }
         run: |
           cd dl; gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS; sha256sum Nyckel.dmg >> SHA256SUMS; cat SHA256SUMS
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber Nyckel.dmg SHA256SUMS
+          # The list goes last: a Mac takes the new version for ready once it finds it there.
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber Nyckel.dmg; gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber SHA256SUMS

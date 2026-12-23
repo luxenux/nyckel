@@ -1,5 +1,5 @@
 //! Genres, radio and settings.
-use crate::{api::Station, app::*, color::alpha, covers::Size, eq, motion::*, overlay::{Dialog, Thing}, store::{Level, Tone}, widgets::*};
+use crate::{api::Station, app::*, color::alpha, covers::Size, eq, motion::*, overlay::{Dialog, Thing}, store::{Level, Tone}, update::{State, VERSION}, widgets::*};
 use egui::*;
 
 /// The keyboard, as shown in settings.
@@ -83,10 +83,23 @@ impl App {
         }
         if pill_btn(ui, &v.p, &mut self.m, &th, Id::unique("account-add"), pos2(v.r.left(), y + 12.0), ic::PLUS, "Add another server", false, live).0.click { self.add_server() } y += 76.0;
 
+        self.updates(ui, v, &mut y, x1);
+
         self.section(ui, v, &mut y, "Keyboard"); let half = KEYS.len() / 2; let w = (x1 - v.r.left() - 40.0) * 0.5;
         for (i, (k, what)) in KEYS.iter().enumerate() { let at = pos2(v.r.left() + (i / half) as f32 * (w + 40.0), y + 26.0 + (i % half) as f32 * 46.0); let g = layout(&v.p, k, 13.5, 620.0, th.text, 220.0, 1); let b = Rect::from_min_size(at - vec2(0.0, 17.0), g.size() + vec2(24.0, 0.0)).with_max_y(at.y + 17.0); mould(&v.p, &th, b, 12.0, 0.8, 3.0); v.p.galley(b.center() - g.size() * 0.5, g, th.text); text(&v.p, pos2(b.right() + 14.0, at.y), Align2::LEFT_CENTER, what, 15.0, 430.0, th.text2); say(ui, Id::unique(("keys", i)), b.with_max_x(b.right() + 160.0), Role::Label, &format!("{k}: {what}")) }
         if let Some(r) = reached() { self.reveal(&Page::Settings, &Hit { gained: true, ..Default::default() }, r) }
         y += half as f32 * 46.0; self.m.put_rect(hid, Rect::from_min_size(Pos2::ZERO, vec2(1.0, y + sy + 150.0)));
+    }
+    /// Which version this is, and whether it looks for the next one.
+    fn updates(&mut self, ui: &Ui, v: &View, y: &mut f32, x1: f32) {
+        self.section(ui, v, y, "Updates"); let th = self.th; let name = format!("Nyckel {VERSION}"); let Some(u) = &self.up else { self.setting(ui, v, y, &name, "This copy was built from the source code. New versions come from where you got it.", x1); return };
+        let (s, quiet, by_hand) = (u.state(), u.quiet(), u.by_hand()); let (note, go) = match &s {
+            State::Looking => ("Looking for a new version.".to_owned(), ""), State::Current => ("This is the newest version.".into(), "Check now"), State::Fetching(n) => (format!("Installing {n}. The music keeps playing."), ""), State::Ready(n) => (format!("{n} is installed. It opens the next time you start Nyckel."), "Restart"),
+            State::Offer(n) if by_hand => (format!("{n} is out. This copy can't replace itself, so download the new one."), "Get it"), State::Offer(n) => (format!("{n} is out."), "Update"), State::Failed(None, e) => (format!("Couldn't look for a new version. {e}"), "Try again"), State::Failed(Some(n), e) => (format!("{n} didn't install. {e}"), "Get it"), State::Idle | State::Updated => ("".into(), "Check now"),
+        };
+        let r = self.setting(ui, v, y, &name, &note, x1); if !go.is_empty() { let w = pill_w(&v.p, "", go, 42.0); let solid = matches!(s, State::Ready(_) | State::Offer(_)); if big_pill(ui, &v.p, &mut self.m, &th, Id::unique("update-go"), pos2(r.right() - w, r.center().y - 21.0), "", go, 42.0, solid, v.live).0.click { let u = self.up.as_ref().unwrap(); match &s { State::Ready(_) => self.restart(), State::Offer(n) if !by_hand => u.install(n.clone()), State::Offer(n) | State::Failed(Some(n), _) => crate::update::browse(&crate::update::page(Some(n))), _ => u.look() } } }
+        let (name, does) = if quiet { ("Update automatically", "Asks GitHub for a new version when Nyckel starts, and installs it in the background.") } else { ("Look for updates", "Asks GitHub for a new version when Nyckel starts, and tells you about it.") };
+        let r = self.setting(ui, v, y, name, &format!("{does} GitHub sees your internet address, as every website does, and nothing about you or your music."), x1); if self.toggle_at(ui, v, name, r, self.cfg.fresh) { self.cfg.fresh = !self.cfg.fresh; self.up.as_ref().unwrap().auto(self.cfg.fresh); self.cfg.save() }
     }
     /// The equalizer: a switch, ready-made curves, and ten faders with the resulting curve drawn behind them.
     fn equalizer(&mut self, ui: &Ui, v: &View, y: &mut f32, x1: f32) {

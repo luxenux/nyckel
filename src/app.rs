@@ -1,5 +1,5 @@
 //! Application state: library, navigation, queue, and the per-frame loop that ties them together.
-use crate::{api::*, audio::{self, Audio, Cmd, Shared, Spectrum}, color::{Lab, Palette, Theme, alpha}, covers::{Covers, Size}, gl::{self, Field}, lyrics::Lyrics, media::{Ask, Media, Now}, motion::*, overlay::{Menu, Sheet}, store::{self, Config, Session, Tone}, welcome::Step, widgets::*};
+use crate::{api::*, audio::{self, Audio, Cmd, Shared, Spectrum}, color::{Lab, Palette, Theme, alpha}, covers::{Covers, Size}, gl::{self, Field}, lyrics::Lyrics, media::{Ask, Media, Now}, motion::*, overlay::{Menu, Sheet}, store::{self, Config, Session, Tone}, update::{State, Updater, VERSION, newer}, welcome::Step, widgets::*};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use egui::*;
 use std::{collections::{HashMap, HashSet}, sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}}, thread, time::{Duration, Instant}};
@@ -73,6 +73,8 @@ pub struct App {
     heard: Option<(String, f32)>, beat: Instant, saved: Instant, dirty: bool, title: String,
     pub stage: bool, pub stage_at: f64, pub queue_open: bool, pub queue_y: Scroll, pub drag: Option<(u64, f32)>, pub moving: Option<(String, f32, usize)>, pub search: Search, pub menu: Option<Menu>, pub sheet: Option<Sheet>, pub toast: Option<(String, f64)>,
     pub flow: f32, pub mouse: [f32; 4], pub float: Option<(String, f64)>, pub pending: Option<(Page, bool)>, pub pill: Rect, pub shown: Option<String>, pub left: Option<String>, pub muted: f32, silent: bool,
+    /// Looks after updates, what it said last, and what is being shown about it since when and until when.
+    pub up: Option<Updater>, pub up_was: State, pub notice: Option<(State, f64, f64)>,
     #[cfg(feature = "capture")] pub cap: crate::capture::Capture,
 }
 
@@ -81,9 +83,10 @@ impl App {
         let ctx = cc.egui_ctx.clone(); ctx.set_fonts(fonts()); ctx.options_mut(|o| o.zoom_with_keyboard = true);
         let cfg = Config::load(); let silent = std::env::var_os("NYCKEL_SILENT").is_some(); let pal = Palette::default(); let server = cfg.server().cloned(); let signed_in = server.is_some();
         let kbps = Arc::new(AtomicU32::new(cfg.kbps)); let api = Api::new(server.unwrap_or_default(), cfg.device.clone(), kbps.clone()); let sh = Shared::new(); let mut m = Motion::default(); m.reduce = cfg.reduce; let t = Instant::now();
-        let mut a = App { net: Net::new(api.clone(), ctx.clone()), covers: Covers::new(api.clone(), ctx.clone()), audio: Audio::start(api.clone(), ctx.clone(), silent, sh.clone()), media: Media::start(ctx.clone(), sh.clone()), sh, kbps, th: Theme::new(&pal, 1.0), pal, m, now: 0.0, dt: 0.0, win: Rect::ZERO, signed_in, welcome: !signed_in, login: Login { first: !signed_in, ..Default::default() }, lib: Lib::default(), stack: vec![Page::Home], since: 0.0, prev: None, scrolls: HashMap::new(), flying: None, hero: None, sort: 0, loved_only: false, wall: Arc::default(), wall_key: (9, false, 0, 0), reel: Spring::at(0.0), reel_to: 0.0, reel_drag: None, reel_seen: 0, reel_at: 0.0, queue: vec![], qi: 0, uid: 0, playing: false, shuffle: false, repeat: Repeat::Off, nexted: None, told: None, scrub: None, cued: None, sleep: None, on_air: None, peaks: HashMap::new(), lyrics: None, sing: false, sing_y: Scroll::default(), sing_free: None, sing_was: 0.0, beat_t: 0.0, beat_n: 0, left_secs: (0, 0, 0.0), spec: Spectrum::default(), heard: None, beat: t, saved: t, dirty: false, title: String::new(), stage: false, stage_at: 0.0, queue_open: false, queue_y: Scroll::default(), drag: None, moving: None, search: Search::default(), menu: None, sheet: None, toast: None, flow: 0.0, mouse: [0.5, 0.5, 0.0, 0.0], float: None, pending: None, pill: Rect::NOTHING, shown: None, left: None, muted: 0.6, silent, cfg, ctx,
+        let mut a = App { net: Net::new(api.clone(), ctx.clone()), covers: Covers::new(api.clone(), ctx.clone()), audio: Audio::start(api.clone(), ctx.clone(), silent, sh.clone()), media: Media::start(ctx.clone(), sh.clone()), sh, kbps, th: Theme::new(&pal, 1.0), pal, m, now: 0.0, dt: 0.0, win: Rect::ZERO, signed_in, welcome: !signed_in, login: Login { first: !signed_in, ..Default::default() }, lib: Lib::default(), stack: vec![Page::Home], since: 0.0, prev: None, scrolls: HashMap::new(), flying: None, hero: None, sort: 0, loved_only: false, wall: Arc::default(), wall_key: (9, false, 0, 0), reel: Spring::at(0.0), reel_to: 0.0, reel_drag: None, reel_seen: 0, reel_at: 0.0, queue: vec![], qi: 0, uid: 0, playing: false, shuffle: false, repeat: Repeat::Off, nexted: None, told: None, scrub: None, cued: None, sleep: None, on_air: None, peaks: HashMap::new(), lyrics: None, sing: false, sing_y: Scroll::default(), sing_free: None, sing_was: 0.0, beat_t: 0.0, beat_n: 0, left_secs: (0, 0, 0.0), spec: Spectrum::default(), heard: None, beat: t, saved: t, dirty: false, title: String::new(), stage: false, stage_at: 0.0, queue_open: false, queue_y: Scroll::default(), drag: None, moving: None, search: Search::default(), menu: None, sheet: None, toast: None, flow: 0.0, mouse: [0.5, 0.5, 0.0, 0.0], float: None, pending: None, pill: Rect::NOTHING, shown: None, left: None, muted: 0.6, silent, up: Updater::start(ctx.clone(), cfg.fresh), up_was: State::Idle, notice: None, cfg, ctx,
             #[cfg(feature = "capture")] cap: crate::capture::Capture::from_env() };
-        if crate::launch::keep(a.cfg.listed) { a.note("Nyckel is now in your app launcher") } if signed_in { a.connect(api) } a
+        if crate::launch::keep(a.cfg.listed) { a.note("Nyckel is now in your app launcher") } if signed_in { a.connect(api) }
+        if a.cfg.seen != VERSION { if a.up.is_some() && newer(VERSION, if a.cfg.seen.is_empty() { "0.0.0" } else { &a.cfg.seen }) { a.tell(State::Updated) } a.cfg.seen = VERSION.into(); a.cfg.save() } a
     }
 
     // ---- accounts ------------------------------------------------------------------------------
@@ -191,6 +194,12 @@ impl App {
     }
     /// Song art, shared with the album's so it isn't fetched twice.
     pub fn art(&self, s: &Song) -> String { self.lib.by_id.get(&s.album_id).map(|&i| &self.lib.albums[i].cover).filter(|c| !c.is_empty()).unwrap_or(&s.cover).clone() }
+    /// Puts up a notice about updates. The ones that need nothing leave by themselves.
+    pub fn tell(&mut self, s: State) { let hold = match s { State::Ready(_) => 30.0, State::Updated => 14.0, _ => f64::INFINITY }; self.notice = Some((s, self.now, self.now + hold)) }
+    /// Passes on what the updater did. What it does by itself stays quiet until it is done.
+    fn heed(&mut self) { let Some(u) = &self.up else { return }; let s = u.state(); if s == self.up_was { return } let tell = match &s { State::Ready(_) | State::Offer(_) | State::Failed(Some(_), _) => true, State::Fetching(_) => !u.quiet(), _ => false }; self.up_was = s.clone(); if tell { self.tell(s) } }
+    /// Closes Nyckel the usual way, and opens it again as the new version.
+    pub fn restart(&mut self) { crate::update::AGAIN.store(true, Relaxed); self.ctx.send_viewport_cmd(ViewportCommand::Close) }
     pub fn note(&mut self, s: impl Into<String>) { self.toast = Some((s.into(), self.now)) }
     pub fn loved(&self, id: &str, was: bool) -> bool { self.lib.stars.get(id).copied().unwrap_or(was) }
     pub fn starred(&self, s: &Song) -> bool { self.loved(&s.id, s.starred) }
@@ -402,7 +411,7 @@ impl eframe::App for App {
             // Whatever is covered by something else keeps quiet for screen readers.
             let (menu, sheet, over) = (self.menu.is_some(), self.sheet.is_some(), self.covered()); hush(over || self.stage); self.pages_ui(ui, st); self.dock_ui(ui, st); self.queue_ui(ui); hush(over); self.player_ui(ui, st); if self.stage { self.queue_panel(ui) }
             hush(menu || sheet); self.search_ui(ui); hush(menu); self.sheet_ui(ui); hush(false); self.menu_ui(ui); self.tip_ui(ui)
-        } self.toast_ui(ui);
+        } self.heed(); self.notice_ui(ui); self.toast_ui(ui);
         if self.prev.as_ref().is_some_and(|q| now - q.2 > 0.25) { self.prev = None }
 
         #[cfg(feature = "capture")] { let p = ui.painter().with_clip_rect(self.win); self.cap.finish(&p); ui.ctx().request_repaint(); }
