@@ -66,7 +66,7 @@ impl Api {
     pub fn new(server: Server, device: String, kbps: Arc<AtomicU32>) -> Api {
         // The system certificate store, so a home CA that the OS trusts works here too.
         let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-        let agent = ureq::Agent::config_builder().tls_config(tls).timeout_connect(Some(Duration::from_secs(8))).timeout_recv_response(Some(Duration::from_secs(20))).user_agent(concat!("Nyckel/", env!("CARGO_PKG_VERSION"))).build().new_agent();
+        let agent = ureq::Agent::config_builder().tls_config(tls).timeout_connect(Some(Duration::from_secs(8))).timeout_recv_response(Some(Duration::from_secs(20))).user_agent(concat!("Nyckel/", env!("CARGO_PKG_VERSION"))).http_status_as_error(false).build().new_agent();
         Api { server, device, kbps, agent }
     }
     fn jf(&self) -> bool { self.server.kind == Kind::Jellyfin }
@@ -84,10 +84,11 @@ impl Api {
         Ok(api)
     }
     fn probe(&self, base: &str) -> R<Kind> {
-        let json = |u: String| -> R<Value> { let b = self.agent.get(&u).call().map_err(friendly)?.body_mut().with_config().limit(1 << 20).read_to_vec().map_err(friendly)?; Ok(serde_json::from_slice(&b).unwrap_or_default()) };
-        let j = json(format!("{base}/System/Info/Public")); if j.as_ref().is_ok_and(|v| v["Version"].is_string() && v["Id"].is_string()) { return Ok(Kind::Jellyfin) }
-        let v = json(format!("{base}/rest/ping?v=1.16.1&c=Nyckel&f=json"))?; if v["subsonic-response"].is_object() { return Ok(Kind::Subsonic) }
-        Err("That address answered, but not like a music server.".into())
+        // Some servers refuse this first question with a 401, because nobody has signed in yet. The answer itself still says what they are.
+        let json = |u: String| -> R<(u16, Value)> { let mut r = self.agent.get(&u).call().map_err(friendly)?; let b = r.body_mut().with_config().limit(1 << 20).read_to_vec().map_err(friendly)?; Ok((r.status().as_u16(), serde_json::from_slice(&b).unwrap_or_default())) };
+        let j = json(format!("{base}/System/Info/Public")); if j.as_ref().is_ok_and(|(_, v)| v["Version"].is_string() && v["Id"].is_string()) { return Ok(Kind::Jellyfin) }
+        let (code, v) = json(format!("{base}/rest/ping?v=1.16.1&c=Nyckel&f=json"))?; if v["subsonic-response"].is_object() { return Ok(Kind::Subsonic) }
+        Err(match code { 401 | 403 | 407 => "Something in front of that server is blocking Nyckel, such as a sign-in page.".into(), 429 | 500.. => friendly(ureq::Error::StatusCode(code)), _ => "That address answered, but not like a music server.".into() })
     }
 
     // ---- transport ---------------------------------------------------------------------------------
@@ -98,13 +99,13 @@ impl Api {
         let mut r = ureq::http::Request::builder().method(method).uri(url); for (k, v) in head { r = r.header(*k, *v) }
         if self.jf() && url.starts_with(&self.server.base) { r = r.header("Authorization", jellyfin::identity(self)) }
         let bad = |_| "That address isn't valid.".to_string();
-        match body { Some(b) => self.agent.run(r.body(b).map_err(bad)?), None => self.agent.run(r.body(()).map_err(bad)?) }.map_err(friendly)
+        match body { Some(b) => self.agent.run(r.body(b).map_err(bad)?), None => self.agent.run(r.body(()).map_err(bad)?) }.map_err(friendly).and_then(settle)
     }
     pub fn open(&self, url: &str) -> R<ureq::http::Response<ureq::Body>> { self.send("GET", url, &[], None) }
     fn read(&self, r: R<ureq::http::Response<ureq::Body>>) -> R<Value> {
         let body = r?.body_mut().with_config().limit(256 << 20).read_to_vec().map_err(friendly)?; let v: Value = serde_json::from_slice(&body).map_err(|_| "That address answered, but not like a Subsonic server.".to_string())?;
         let v = &v["subsonic-response"]; if v["status"] == "ok" { return Ok(v.clone()) }
-        Err(match v["error"]["code"].as_i64() { Some(40) => WRONG.into(), Some(50) => "Your account on this server isn't allowed to do that.".into(), _ => v["error"]["message"].as_str().unwrap_or("The server returned an error.").to_owned() })
+        Err(refusal(v))
     }
     fn get(&self, method: &str, args: &str) -> R<Value> { self.read(self.open(&self.url(method, args))) }
     /// For calls that can carry thousands of ids, which don't fit in an address.
@@ -189,6 +190,14 @@ impl Api {
 fn many(k: &str, ids: &[String]) -> String { ids.iter().map(|i| format!("&{k}={}", enc(i))).collect() }
 
 
+/// What a Subsonic server gave as its reason for saying no.
+fn refusal(v: &Value) -> String { match v["error"]["code"].as_i64() { Some(40) => WRONG.into(), Some(50) => "Your account on this server isn't allowed to do that.".into(), _ => v["error"]["message"].as_str().unwrap_or("The server returned an error.").to_owned() } }
+/// Turns a failed answer into an error. The server's own reason comes first; the bare status code is only a fallback.
+fn settle(mut r: ureq::http::Response<ureq::Body>) -> R<ureq::http::Response<ureq::Body>> {
+    let code = r.status().as_u16(); if code < 400 { return Ok(r) }
+    let v: Value = r.body_mut().with_config().limit(1 << 20).read_to_vec().ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(); let v = &v["subsonic-response"];
+    Err(if v["error"].is_object() { refusal(v) } else { friendly(ureq::Error::StatusCode(code)) })
+}
 pub fn friendly(e: ureq::Error) -> String {
     match e {
         ureq::Error::StatusCode(401) => "Your sign-in has expired. Sign out in settings, then sign in again.".into(),
@@ -208,6 +217,25 @@ mod tests {
     use super::*;
     #[test]
     fn plain_http_only_at_home() { for h in ["localhost:4533", "192.168.1.4", "10.0.0.2:80/music", "nas", "music.local", "172.20.1.1", "100.101.1.2"] { assert!(at_home(h), "{h}") } for h in ["music.example.com", "8.8.8.8", "172.32.0.1", "192.169.1.1", "local.example.org:4533"] { assert!(!at_home(h), "{h}") } }
+    /// A server that answers each request with whatever `say` returns for its first line.
+    fn pretend(say: fn(&str) -> (u16, &'static str)) -> String {
+        use std::io::{BufRead, BufReader}; let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let at = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || for c in l.incoming() { let mut c = c.unwrap(); let mut head = BufReader::new(c.try_clone().unwrap()).lines().map_while(Result::ok); let first = head.next().unwrap_or_default(); head.find(|l| l.is_empty()); let (code, body) = say(&first); let _ = write!(c, "HTTP/1.1 {code} x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()); });
+        at
+    }
+    #[test]
+    fn reads_the_answer_behind_a_401() {
+        const NO: &str = r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Missing authentication parameters"}}}"#;
+        let login = |at: &str, user: &str| Api::login(at, user, "x", String::new(), Default::default()).map(|a| a.server.kind == Kind::Subsonic);
+        let strict = pretend(|l| if l.contains("/rest/ping?u=friend&") { (200, r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#) } else if l.contains("/rest/") { (401, NO) } else { (404, "") });
+        assert_eq!(login(&strict, "friend"), Ok(true)); assert_eq!(login(&strict, "stranger"), Err(WRONG.into()));
+        assert_eq!(login(&pretend(|_| (401, "<html>")), "friend"), Err("Something in front of that server is blocking Nyckel, such as a sign-in page.".into()));
+        assert_eq!(login(&pretend(|_| (404, "")), "friend"), Err("That address answered, but not like a music server.".into()));
+        assert_eq!(login(&pretend(|_| (503, "")), "friend"), Err("The server answered with error 503.".into()));
+    }
+    /// NYCKEL_ADDRESS=music.example.com cargo test finds_a_real_server -- --ignored
+    #[test] #[ignore]
+    fn finds_a_real_server() { let a = std::env::var("NYCKEL_ADDRESS").expect("NYCKEL_ADDRESS"); Api::new(Server::default(), String::new(), Default::default()).probe(&format!("https://{a}")).map(|k| println!("{a}: {}", if k == Kind::Subsonic { "Subsonic" } else { "Jellyfin" })).unwrap() }
     #[test]
     fn songs_survive_saving() { let s = Song { id: "a".into(), title: "T".into(), secs: 12.5, rating: 4, starred: true, gain: -6.5, album_gain: -7.0, genre: "Jazz".into(), track: 3, live: "http://x".into(), ..Default::default() }; assert_eq!(*Song::from_json(&s.to_json()), s); }
 }

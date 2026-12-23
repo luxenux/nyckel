@@ -1,11 +1,13 @@
-The first public release of Nyckel, a music player for Navidrome, Jellyfin and other Subsonic servers.
+Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers.
+
+**Fixed in 0.2.1:** some servers couldn't be added. Nyckel said "Your sign-in has expired" as soon as you typed the address, before you had signed in at all.
 
 **Which file do I need?**
 
 | System | File |
 | --- | --- |
 | Windows 10 or 11 | `Nyckel-Setup.exe`, or `Nyckel-windows-portable.zip` to run it without installing |
-| macOS 11 or later, Apple and Intel chips | `Nyckel.dmg` |
+| macOS 11 or later, Apple and Intel chips | `Nyckel.dmg`. It is added after the others, once it has passed its tests. |
 | Any Linux from 2022 or later | `Nyckel-x86_64.AppImage` |
 | Debian, Ubuntu, Mint | `nyckel_amd64.deb` |
 | Fedora, openSUSE | `nyckel.x86_64.rpm` |
