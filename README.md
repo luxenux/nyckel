@@ -30,6 +30,14 @@ The installers aren't signed, because signing needs paid Apple and Microsoft dev
 
 Linux needs a system from 2022 or later (glibc 2.35).
 
+### Updates
+
+Nyckel updates itself. When it starts, it asks GitHub whether there is a new version, installs it in the background and tells you when it's ready. The music keeps playing, and the new version opens the next time you start Nyckel, or right away if you choose **Restart**.
+
+- **Installed from a `.deb`, `.rpm` or Arch package:** Nyckel tells you about the new version and installs it when you choose **Update**, because your system asks for your password.
+- **You have 0.2.0 or 0.2.1:** download the newest version yourself once. Those two can't update themselves yet.
+- **You'd rather not:** turn it off under **Settings, Updates**.
+
 ## Set it up
 
 1. **Have a music server.** If you don't have one yet, [Navidrome's guide](https://www.navidrome.org/docs/installation/) is a good place to start.
@@ -78,7 +86,10 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 
 ## Privacy
 
-Nyckel talks to your server and nobody else. It has no tracking, no ads and no account of its own. Looking up lyrics online is off until you turn it on, and Settings says exactly what is sent to [lrclib.net](https://lrclib.net).
+Nyckel has no tracking, no ads and no account of its own. Your music, your searches and what you play stay between you and your server. Internet radio comes straight from the stations you add. Nyckel contacts two other places, and you can turn both off in Settings:
+
+- **GitHub, for new versions.** It asks when it starts and once a day while it stays open. GitHub sees your internet address and the version you have, as it would if you visited the download page. This is on to begin with.
+- **[lrclib.net](https://lrclib.net), for missing lyrics.** It gets the artist, title, album and length of the songs you play. This is off until you turn it on.
 
 Your password is never saved. Nyckel keeps a sign-in token in a file on your computer instead:
 
@@ -92,7 +103,6 @@ Your password is never saved. Nyckel keeps a sign-in token in a file on your com
 
 - Media keys and lock screen controls on Windows and macOS (they work on Linux)
 - Editing smart playlists, browsing by folder, share links and a tray icon
-- Updating itself: watch this repository's releases to hear about new versions
 
 ## Build it yourself
 
@@ -103,6 +113,8 @@ git clone https://github.com/luxenux/nyckel
 cd nyckel
 cargo run --release
 ```
+
+A copy you build yourself never looks for updates, so nothing replaces your changes.
 
 `cargo test` runs the tests. The scripts that make each installer are in [`packaging`](packaging), and [the build](.github/workflows/build.yml) installs and starts every one of them on a clean system before a release goes out.
 

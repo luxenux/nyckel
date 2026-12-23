@@ -194,6 +194,7 @@ jobs:
     name: Try the Windows installer
     needs: windows
     runs-on: windows-2025
+    timeout-minutes: 15
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: windows, path: dl }
@@ -239,7 +240,8 @@ jobs:
           # The next start is the new version, which clears the old one away.
           Start-Process $link; Start-Sleep 8; $p = Get-Process nyckel; if (Get-ChildItem "$app\nyckel.old-*") { throw 'the old program is still there' }
           # An update that can't work around an open Nyckel closes it and opens the new one.
-          Start-Process -Wait dl\Nyckel-Setup.exe -ArgumentList '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/FORCECLOSEAPPLICATIONS', '/relaunch=1'; Start-Sleep 5; $q = Get-Process nyckel
+          $s = Start-Process -PassThru dl\Nyckel-Setup.exe -ArgumentList '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/FORCECLOSEAPPLICATIONS', '/relaunch=1'; if (!$s.WaitForExit(60000)) { Shot shot-stuck.png; throw 'the installer is stuck' }; Start-Sleep 5; # -Wait would also wait for Nyckel
+          $q = Get-Process nyckel
           "before: $($p.Id), after: $($q.Id)"; if ($q.Id -eq $p.Id -or (Next "$app\nyckel.exe")) { throw 'was not opened again' }; Stop-Process $q; Start-Sleep 1
           # The portable one.
           Expand-Archive dl\Nyckel-windows-portable.zip 'My Apps'; $env:NYCKEL_UPDATE_FROM = 'http://127.0.0.1:8099'; $x = Start-Process -Wait -PassThru 'My Apps\Nyckel\Nyckel.exe' -ArgumentList '--update'; $env:NYCKEL_UPDATE_FROM = ''

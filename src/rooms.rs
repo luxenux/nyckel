@@ -99,7 +99,7 @@ impl App {
         };
         let r = self.setting(ui, v, y, &name, &note, x1); if !go.is_empty() { let w = pill_w(&v.p, "", go, 42.0); let solid = matches!(s, State::Ready(_) | State::Offer(_)); if big_pill(ui, &v.p, &mut self.m, &th, Id::unique("update-go"), pos2(r.right() - w, r.center().y - 21.0), "", go, 42.0, solid, v.live).0.click { let u = self.up.as_ref().unwrap(); match &s { State::Ready(_) => self.restart(), State::Offer(n) if !by_hand => u.install(n.clone()), State::Offer(n) | State::Failed(Some(n), _) => crate::update::browse(&crate::update::page(Some(n))), _ => u.look() } } }
         let (name, does) = if quiet { ("Update automatically", "Asks GitHub for a new version when Nyckel starts, and installs it in the background.") } else { ("Look for updates", "Asks GitHub for a new version when Nyckel starts, and tells you about it.") };
-        let r = self.setting(ui, v, y, name, &format!("{does} GitHub sees your internet address, as every website does, and nothing about you or your music."), x1); if self.toggle_at(ui, v, name, r, self.cfg.fresh) { self.cfg.fresh = !self.cfg.fresh; self.up.as_ref().unwrap().auto(self.cfg.fresh); self.cfg.save() }
+        let r = self.setting(ui, v, y, name, &format!("{does} GitHub sees your internet address and which version you have, but nothing about your music."), x1); if self.toggle_at(ui, v, name, r, self.cfg.fresh) { self.cfg.fresh = !self.cfg.fresh; self.up.as_ref().unwrap().auto(self.cfg.fresh); self.cfg.save() }
     }
     /// The equalizer: a switch, ready-made curves, and ten faders with the resulting curve drawn behind them.
     fn equalizer(&mut self, ui: &Ui, v: &View, y: &mut f32, x1: f32) {

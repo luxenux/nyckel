@@ -40,7 +40,7 @@ enum How { AppImage(PathBuf), Home, Package(Pack), Setup(PathBuf), Folder(PathBu
 enum Pack { Deb, Rpm, Arch }
 
 /// Where this program is. Asked once, early: after an update Linux would answer with the deleted file.
-pub fn exe() -> &'static Path { static AT: OnceLock<PathBuf> = OnceLock::new(); AT.get_or_init(|| env::current_exe().and_then(|p| p.canonicalize().or(Ok(p))).unwrap_or_default()) }
+pub fn exe() -> &'static Path { static AT: OnceLock<PathBuf> = OnceLock::new(); AT.get_or_init(|| env::current_exe().and_then(|p| if cfg!(windows) { Ok(p) } else { p.canonicalize().or(Ok(p)) }).unwrap_or_default()) }
 fn writable(dir: &Path) -> bool { let t = dir.join(format!(".nyckel-{}", std::process::id())); let ok = fs::write(&t, b"").is_ok(); let _ = fs::remove_file(t); ok }
 
 impl How {
