@@ -47,6 +47,9 @@ struct Reader { s: Arc<Spool>, pos: u64 }
 
 #[cfg(unix)] fn read_at(f: &File, b: &mut [u8], at: u64) -> io::Result<usize> { std::os::unix::fs::FileExt::read_at(f, b, at) }
 #[cfg(windows)] fn read_at(f: &File, b: &mut [u8], at: u64) -> io::Result<usize> { std::os::windows::fs::FileExt::seek_read(f, b, at) }
+/// Writes at a fixed place. Reading moves the file's own position on Windows, so a plain write would land wherever the song is being played.
+#[cfg(unix)] fn write_at(f: &File, b: &[u8], at: u64) -> io::Result<()> { std::os::unix::fs::FileExt::write_all_at(f, b, at) }
+#[cfg(windows)] fn write_at(f: &File, mut b: &[u8], mut at: u64) -> io::Result<()> { while !b.is_empty() { let n = std::os::windows::fs::FileExt::seek_write(f, b, at)?; if n == 0 { return Err(io::ErrorKind::WriteZero.into()) } b = &b[n..]; at += n as u64 } Ok(()) }
 
 impl Read for Reader {
     fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
@@ -108,15 +111,15 @@ fn fetch(api: Api, song: Arc<Song>, mp3: bool, ev: Sender<Ev>, wake: egui::Conte
             if kind.contains("json") || kind.contains("xml") { return Err(format!("The server refused to stream \"{}\".", g.title)) }
             // A converted stream has no known length, but its bit rate gives a close guess.
             s.st.lock().unwrap().len = len.parse().ok().or(rate.map(|k| (k as f32 * 125.0 * g.secs.max(1.0)) as u64));
-            let (mut body, mut buf, mut out) = (r.body_mut().as_reader(), vec![0u8; 64 << 10], &s.file);
+            let (mut body, mut buf, mut at) = (r.body_mut().as_reader(), vec![0u8; 64 << 10], 0u64);
             loop {
                 if s.cancel.load(Relaxed) { return Ok(()) }
                 let n = body.read(&mut buf).map_err(|_| "The connection dropped while streaming.".to_string())?;
                 if n == 0 {
                     return if s.st.lock().unwrap().written == 0 { Err("The server sent an empty audio stream.".into()) } else { Ok(()) };
                 }
-                out.write_all(&buf[..n]).map_err(|e| format!("Couldn't write the stream cache: {e}"))?;
-                s.st.lock().unwrap().written += n as u64;
+                write_at(&s.file, &buf[..n], at).map_err(|e| format!("Couldn't write the stream cache: {e}"))?; at += n as u64;
+                s.st.lock().unwrap().written = at;
                 s.cv.notify_all();
             }
         };
@@ -534,6 +537,29 @@ mod tests {
                 assert_eq!(error.as_deref(), Some("The connection dropped while streaming."));
             }
         }
+    }
+
+    /// Playing starts before the rest has arrived, and what is read by then may not change where the rest goes.
+    #[test]
+    fn a_song_that_is_still_arriving_keeps_its_order() {
+        let whole: Vec<u8> = (0..1u32 << 18).flat_map(u32::to_le_bytes).collect(); let half = whole.len() / 2;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap(); let base = format!("http://{}", listener.local_addr().unwrap());
+        let (send_rest, wait) = bounded::<()>(1); let sent = whole.clone();
+        let peer = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            for line in BufReader::new(&mut stream).lines() { if line.unwrap().is_empty() { break } }
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", sent.len()).unwrap();
+            stream.write_all(&sent[..half]).unwrap(); wait.recv_timeout(Duration::from_secs(5)).unwrap(); stream.write_all(&sent[half..]).unwrap();
+        });
+        let api = Api::new(crate::store::Server { base, ..Default::default() }, "test".into(), Arc::default());
+        let song = Arc::new(Song { id: "local-42".into(), suffix: "flac".into(), secs: 8.0, ..Default::default() });
+        let track = fetch(api, song, false, unbounded().0, egui::Context::default()).unwrap(); let Feed::File(s) = &track.feed else { panic!("expected a file download") };
+        wait_for(|| s.st.lock().unwrap().written >= half as u64);
+        let mut player = Reader { s: s.clone(), pos: 0 }; let mut heard = vec![0; 4096]; player.read_exact(&mut heard).unwrap();
+        send_rest.send(()).unwrap(); peer.join().unwrap(); wait_for(|| s.st.lock().unwrap().done);
+        player.read_to_end(&mut heard).unwrap();
+        let wrong = heard.iter().zip(&whole).position(|(a, b)| a != b);
+        assert!(wrong.is_none() && heard.len() == whole.len(), "byte {wrong:?} of {} is not the song's, {} came", whole.len(), heard.len());
     }
 
     #[test]
