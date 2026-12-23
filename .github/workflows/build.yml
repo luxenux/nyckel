@@ -1,0 +1,231 @@
+# Builds every download, installs each one on a clean system and starts it. A version tag also makes a release.
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**.md", "media/**"]
+  pull_request:
+    paths-ignore: ["**.md", "media/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked
+
+  linux:
+    name: Linux (${{ matrix.arch }})
+    # An older Ubuntu, so the result also runs on systems that are a few years old.
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-22.04, nfpm: x86_64, nfpm_sha: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15, tool_sha: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0, runtime_sha: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d }
+          - { arch: aarch64, os: ubuntu-22.04-arm, nfpm: arm64, nfpm_sha: c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde, tool_sha: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158, runtime_sha: 00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update -q && sudo apt-get install -qy libasound2-dev desktop-file-utils
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { key: "${{ matrix.arch }}" }
+      - name: Get the packaging tools
+        run: |
+          get() { curl -fsSL --retry 3 -o "$2" "$1"; echo "$3  $2" | sha256sum -c -; }
+          mkdir -p "$RUNNER_TEMP/tools"; cd "$RUNNER_TEMP/tools"
+          get "https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_${{ matrix.nfpm }}.tar.gz" nfpm.tar.gz ${{ matrix.nfpm_sha }}
+          get "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${{ matrix.arch }}.AppImage" appimagetool ${{ matrix.tool_sha }}
+          get "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-${{ matrix.arch }}" runtime ${{ matrix.runtime_sha }}
+          tar xzf nfpm.tar.gz nfpm; chmod +x nfpm appimagetool
+          echo "$PWD" >> "$GITHUB_PATH"; echo "RUNTIME=$PWD/runtime" >> "$GITHUB_ENV"
+      - run: cargo build --release --locked --features portable
+      - run: packaging/linux/package.sh out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "linux-${{ matrix.arch }}", path: out/, if-no-files-found: error, compression-level: 0 }
+
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked
+      - name: Make the installer and the portable zip
+        shell: bash
+        run: |
+          python packaging/licenses.py target/THIRD-PARTY.txt
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          iscc=$(command -v iscc || echo "/c/Program Files (x86)/Inno Setup 6/ISCC.exe")
+          MSYS2_ARG_CONV_EXCL='*' "$iscc" /Qp "/DVersion=$version" 'packaging\windows\nyckel.iss'
+          mkdir -p portable/Nyckel; cp target/release/nyckel.exe portable/Nyckel/Nyckel.exe; cp LICENSE portable/Nyckel/License.txt; cp target/THIRD-PARTY.txt "portable/Nyckel/Third-party licenses.txt"
+          (cd portable && 7z a -bso0 ../out/Nyckel-windows-portable.zip Nyckel); ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: windows, path: out/, if-no-files-found: error, compression-level: 0 }
+
+  macos:
+    name: macOS
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: packaging/macos/build.sh out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: macos, path: out/, if-no-files-found: error, compression-level: 0 }
+
+  # ---- every download, on a system that has never seen it ------------------------------------------------
+  try-package:
+    name: Try on ${{ matrix.name }}
+    needs: linux
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Debian 12, image: "debian:12", install: "apt-get update -q && apt-get install -qy --no-install-recommends ./dl/nyckel_amd64.deb", extra: "apt-get install -qy --no-install-recommends xvfb libgl1-mesa-dri imagemagick desktop-file-utils procps" }
+          - { name: Ubuntu 24.04, image: "ubuntu:24.04", install: "apt-get update -q && apt-get install -qy --no-install-recommends ./dl/nyckel_amd64.deb", extra: "apt-get install -qy --no-install-recommends xvfb libgl1-mesa-dri imagemagick desktop-file-utils procps" }
+          - { name: Fedora, image: "fedora:latest", install: "dnf install -qy --setopt=install_weak_deps=False ./dl/nyckel.x86_64.rpm", extra: "dnf install -qy --setopt=install_weak_deps=False xorg-x11-server-Xvfb mesa-dri-drivers ImageMagick desktop-file-utils procps-ng" }
+          - { name: openSUSE, image: "opensuse/tumbleweed:latest", install: "zypper -nq --no-gpg-checks install --no-recommends --allow-unsigned-rpm ./dl/nyckel.x86_64.rpm", extra: "zypper -nq install --no-recommends xorg-x11-server-Xvfb Mesa-dri ImageMagick desktop-file-utils procps" }
+          - { name: Arch, image: "archlinux:latest", install: "pacman -Syu --noconfirm --needed >/dev/null && pacman -U --noconfirm ./dl/nyckel-x86_64.pkg.tar.zst", extra: "pacman -S --noconfirm --needed xorg-server-xvfb mesa imagemagick desktop-file-utils procps-ng >/dev/null" }
+    steps:
+      - if: startsWith(matrix.image, 'opensuse')
+        run: zypper -nq install --no-recommends tar gzip
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: linux-x86_64, path: dl }
+      - run: ${{ matrix.install }}
+      - name: Check that the package brought every library along
+        run: |
+          ! ldd /usr/bin/nyckel | grep 'not found'
+          /sbin/ldconfig; for l in libEGL.so.1 libGL.so.1 libxkbcommon.so.0 libxkbcommon-x11.so.0 libwayland-client.so.0 libwayland-egl.so.1 libX11.so.6 libX11-xcb.so.1 libXcursor.so.1 libXi.so.6; do /sbin/ldconfig -p | grep -q "$l " || { echo "missing $l"; exit 1; }; done
+      - run: ${{ matrix.extra }}
+      - name: Start it
+        run: |
+          desktop-file-validate /usr/share/applications/nyckel.desktop; test -s /usr/share/icons/hicolor/256x256/apps/nyckel.png
+          Xvfb :9 -screen 0 1440x900x24 >/dev/null 2>&1 & sleep 2
+          DISPLAY=:9 nyckel > log.txt 2>&1 & p=$!; sleep 9
+          kill -0 $p || { cat log.txt; exit 1; }
+          DISPLAY=:9 import -window root shot.png || DISPLAY=:9 magick import -window root shot.png; colors=$( (identify -format %k shot.png || magick identify -format %k shot.png) 2>/dev/null); echo "colours on screen: $colors"; cat log.txt; kill $p; test "$colors" -gt 200
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "shot-${{ matrix.name }}", path: shot.png }
+
+  try-appimage:
+    name: Try the AppImage (${{ matrix.arch }})
+    needs: linux
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-24.04 }
+          - { arch: aarch64, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "linux-${{ matrix.arch }}", path: dl }
+      - run: sudo apt-get update -q && sudo apt-get install -qy xvfb fuse3 desktop-file-utils imagemagick libasound2t64 libgl1 libegl1 libgl1-mesa-dri libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 libx11-xcb1
+      - name: Start it, and find it in the app launcher
+        run: |
+          mkdir -p "$HOME/My Apps"; f="$HOME/My Apps/Nyckel.AppImage"; cp dl/Nyckel-*.AppImage "$f"; chmod +x "$f"; e=$HOME/.local/share/applications/nyckel.desktop
+          Xvfb :9 -screen 0 1440x900x24 >/dev/null 2>&1 & sleep 2; export DISPLAY=:9
+          "$f" > log.txt 2>&1 & p=$!; sleep 9; kill -0 $p || { cat log.txt; exit 1; }; import -window root shot.png; cat log.txt; pkill -x nyckel; sleep 1
+          cat "$e"; desktop-file-validate "$e"; grep -qF "Exec=\"$f\"" "$e"; test -s "$HOME/.local/share/icons/hicolor/256x256/apps/nyckel.png"; test "$(identify -format %k shot.png)" -gt 200
+          # the entry itself starts it
+          gio launch "$e" >/dev/null 2>&1 & sleep 6; pgrep -x nyckel; pkill -x nyckel
+      - name: Install from the plain archive
+        run: |
+          rm -rf ~/.local/share/applications ~/.local/share/icons; tar xzf dl/nyckel-linux-*.tar.gz; ./nyckel/install.sh; desktop-file-validate ~/.local/share/applications/nyckel.desktop
+          Xvfb :8 -screen 0 1440x900x24 >/dev/null 2>&1 & sleep 1; DISPLAY=:8 ~/.local/bin/nyckel & sleep 5; pgrep -x nyckel; pkill -x nyckel; ./nyckel/install.sh --uninstall; test ! -e ~/.local/bin/nyckel
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "shot-AppImage-${{ matrix.arch }}", path: shot.png }
+
+  try-windows:
+    name: Try the Windows installer
+    needs: windows
+    runs-on: windows-2025
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: windows, path: dl }
+      - name: Install it, find it in the Start menu and start it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-Process -Wait dl\Nyckel-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER'
+          $app = "$env:LOCALAPPDATA\Programs\Nyckel"; $link = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Nyckel.lnk"
+          if (!(Test-Path $link)) { throw 'not in the Start menu' }
+          Get-StartApps | Where-Object Name -eq 'Nyckel' | Format-List
+          (Get-Item "$app\nyckel.exe").VersionInfo | Format-List ProductName, FileVersion
+          # This test machine has no graphics card, so Mesa draws in software. It is not part of the download.
+          curl.exe -fsSL --retry 3 -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.2/mesa3d-26.3.2-release-msvc.7z
+          if ((Get-FileHash mesa.7z).Hash -ne 'c84f03ab5732298821e9d72c9d459f5301a1f1a98ce9a195f0e5fabfc8056d08') { throw 'unexpected file' }
+          7z e -bso0 mesa.7z x64/opengl32.dll x64/libgallium_wgl.dll "-o$app"
+          Start-Process $link; Start-Sleep 12
+          $p = Get-Process nyckel; "window: $($p.MainWindowTitle), $([int]($p.WorkingSet64/1MB)) MB"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $i.Save("$PWD\shot.png")
+          if ($p.MainWindowTitle -notlike 'Nyckel*') { throw 'no window' }
+          Stop-Process $p; Start-Sleep 1; Remove-Item "$app\opengl32.dll", "$app\libgallium_wgl.dll"
+          Start-Process -Wait "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES'; Start-Sleep 2
+          if ((Test-Path $link) -or (Test-Path "$app\nyckel.exe")) { throw 'uninstalling left something behind' }
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: shot-Windows, path: shot.png }
+
+  try-macos:
+    name: Try on ${{ matrix.name }}
+    needs: macos
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: a Mac with an Apple chip, os: macos-15, short: apple }
+          - { name: a Mac with an Intel chip, os: macos-15-intel, short: intel }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: macos, path: dl }
+      - name: Copy it to Applications and start it
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" dl/Nyckel.dmg; ls -l "$RUNNER_TEMP/dmg"; cp -R "$RUNNER_TEMP/dmg/Nyckel.app" /Applications/; hdiutil detach "$RUNNER_TEMP/dmg"
+          codesign --verify --strict --verbose /Applications/Nyckel.app; lipo -archs /Applications/Nyckel.app/Contents/MacOS/nyckel; otool -L /Applications/Nyckel.app/Contents/MacOS/nyckel | awk 'NR>1{print $1}' | grep -vE '^(/usr/lib|/System)' && exit 1
+          /Applications/Nyckel.app/Contents/MacOS/nyckel > log.txt 2>&1 & sleep 12; screencapture -x shot.png || true; cat log.txt; pgrep -x nyckel; pkill -x nyckel; sleep 1
+          open -a Nyckel; sleep 6; pgrep -x nyckel
+          mdls -name kMDItemDisplayName -name kMDItemKind /Applications/Nyckel.app || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "shot-macOS-${{ matrix.short }}", path: shot.png }
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, linux, windows, macos, try-package, try-appimage, try-windows, try-macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: "{linux-*,windows,macos}", path: dl, merge-multiple: true }
+      - name: Publish the downloads
+        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ github.ref_name }}" }
+        run: |
+          test "$TAG" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          cd dl; sha256sum -- * > ../SHA256SUMS; mv ../SHA256SUMS .; cat SHA256SUMS
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Nyckel ${TAG#v}" --notes-file ../packaging/release-notes.md -- *
