@@ -11,7 +11,7 @@ pub enum Thing {
     Album(Arc<Album>), List(Playlist), Genre(Genre), Station(Station), Sleep,
 }
 #[derive(Clone, Copy, PartialEq)]
-enum Act { Play, Shuffle, Next, Last, Collect, Love, Similar, Save, Album, Artist, Up, Down, Drop, Unqueue, Rename, Delete, Edit, Sleep(u64), SleepSong, Awake }
+enum Act { Play, Shuffle, Next, Last, Collect, Love, Similar, Keep, Save, Album, Artist, Up, Down, Drop, Unqueue, Rename, Delete, Edit, Sleep(u64), SleepSong, Awake }
 /// `back` is where keyboard focus returns when the menu closes.
 pub struct Menu { pub at: Pos2, pub what: Thing, pub since: f64, back: Option<Id>, fresh: bool }
 
@@ -44,11 +44,11 @@ impl App {
         match w {
             Thing::Song { song, list, queue } => {
                 if !song.live.is_empty() { if queue.is_some() { v.push((ic::MINUS_CIRCLE, "Remove from queue", Act::Unqueue)) } return v }
-                v.extend(line); v.push(love(self.starred(song))); v.push((ic::INFINITY, "Play similar songs", Act::Similar)); v.push((ic::DOWNLOAD_SIMPLE, "Download", Act::Save));
+                v.extend(line); v.push(love(self.starred(song))); v.push((ic::INFINITY, "Play similar songs", Act::Similar)); if self.outside(song) { v.push((ic::CLOUD_ARROW_DOWN, "Download to Library", Act::Keep)) } v.push((ic::DOWNLOAD_SIMPLE, "Save to this computer", Act::Save));
                 if !song.album_id.is_empty() && self.page() != Page::Album(song.album_id.clone()) { v.push((ic::VINYL_RECORD, "Go to album", Act::Album)) } if !song.artist_id.is_empty() { v.push((ic::MICROPHONE_STAGE, "Go to artist", Act::Artist)) }
                 if let Some((_, i, n)) = list { if *i > 0 { v.push((ic::ARROW_UP, "Move up", Act::Up)) } if i + 1 < *n { v.push((ic::ARROW_DOWN, "Move down", Act::Down)) } v.push((ic::MINUS_CIRCLE, "Remove from this playlist", Act::Drop)) } if queue.is_some() { v.push((ic::MINUS_CIRCLE, "Remove from queue", Act::Unqueue)) }
             }
-            Thing::Album(a) => { v.extend(play); v.extend(line); v.push(love(self.loved(&a.id, a.starred))); v.push((ic::DOWNLOAD_SIMPLE, "Download", Act::Save)); if !a.artist_id.is_empty() { v.push((ic::MICROPHONE_STAGE, "Go to artist", Act::Artist)) } }
+            Thing::Album(a) => { v.extend(play); v.extend(line); v.push(love(self.loved(&a.id, a.starred))); if self.lib.tracks.get(&Page::Album(a.id.clone())).map_or(outside(&a.id), |v| v.iter().any(|s| self.outside(s))) { v.push((ic::CLOUD_ARROW_DOWN, "Download to Library", Act::Keep)) } v.push((ic::DOWNLOAD_SIMPLE, "Save to this computer", Act::Save)); if !a.artist_id.is_empty() { v.push((ic::MICROPHONE_STAGE, "Go to artist", Act::Artist)) } }
             Thing::List(l) => { v.extend(play); v.extend(&line[..2]); if l.id != STARRED && !l.locked { v.push((ic::PENCIL_SIMPLE, "Rename", Act::Rename)); v.push((ic::TRASH, "Delete", Act::Delete)) } }
             Thing::Genre(_) => { v.extend(play); v.extend(line) }
             Thing::Station(_) => v.extend([(ic::PLAY, "Play", Act::Play), (ic::PENCIL_SIMPLE, "Edit", Act::Edit), (ic::TRASH, "Delete", Act::Delete)]),
@@ -72,7 +72,8 @@ impl App {
             Act::Collect => match &w { Thing::Song { song, .. } => self.pick_list(vec![song.id.clone()], song.title.clone()), _ => { let name = match &w { Thing::Album(x) => x.name.clone(), Thing::Genre(g) => g.name.clone(), _ => String::new() }; self.net.go(move |a| Msg::Pick(songs_of(a, &w), name)) } },
             Act::Love => match &w { Thing::Song { song, .. } => self.star(song), Thing::Album(x) => self.love(What::Album, &x.id, x.starred), _ => {} },
             Act::Similar => if let Thing::Song { song, .. } = w { self.note("Looking for similar songs"); self.net.go(move |a| Msg::Mix(a.similar(&song).and_then(|mut v| { v.retain(|x| x.id != song.id); if v.is_empty() { return Err("The server found nothing similar.".into()) } v.insert(0, song); Ok(v) }))) },
-            Act::Save => { let name = match &w { Thing::Song { song, .. } => song.title.clone(), Thing::Album(x) => x.name.clone(), _ => String::new() }; self.note(format!("Downloading {name}")); let dir = store::downloads(); self.net.aside(move |a| Msg::Said(songs_of(a, &w).and_then(|v| { for s in &v { a.download(s, &dir)?; } Ok(format!("Saved {name} to your {} folder", dir.file_name().map_or("Downloads".into(), |f| f.to_string_lossy().into_owned()))) }))) }
+            Act::Keep => match &w { Thing::Song { song, .. } => self.keep(std::slice::from_ref(song), &song.title), Thing::Album(x) => { let name = x.name.clone(); self.net.go(move |a| Msg::Keep(songs_of(a, &w), name)) } _ => {} },
+            Act::Save => { let name = match &w { Thing::Song { song, .. } => song.title.clone(), Thing::Album(x) => x.name.clone(), _ => String::new() }; self.note(format!("Saving {name}")); let dir = store::downloads(); self.net.aside(move |a| Msg::Said(songs_of(a, &w).and_then(|v| { for s in &v { a.download(s, &dir)?; } Ok(format!("Saved {name} to your {} folder", dir.file_name().map_or("Downloads".into(), |f| f.to_string_lossy().into_owned()))) }))) }
             Act::Album => if let Thing::Song { song, .. } = w { self.search.open = false; self.go(Page::Album(song.album_id.clone()), None) }, Act::Artist => { let id = match &w { Thing::Song { song, .. } => &song.artist_id, Thing::Album(x) => &x.artist_id, _ => return }; self.search.open = false; self.go(Page::Artist(id.clone()), None) }
             Act::Up | Act::Down => if let Thing::Song { list: Some((l, i, _)), .. } = &w { self.shift(l, *i, if a == Act::Up { i - 1 } else { i + 1 }) },
             Act::Drop => if let Thing::Song { song, list: Some((l, i, _)), .. } = w { if let Some(t) = self.lib.tracks.get_mut(&Page::List(l.clone())) && t.get(i).is_some_and(|s| s.entry == song.entry) { Arc::make_mut(t).remove(i); self.net.edit(move |a| Msg::Changed(l.clone(), false, a.drop_from_playlist(&l, i, &song), format!("Removed {}", song.title))) } },

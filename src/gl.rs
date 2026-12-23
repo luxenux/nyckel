@@ -82,6 +82,8 @@ pub struct Field { pub cols: [Lab; 4], pub time: f32, pub energy: f32, pub mouse
 pub struct Soft { pub level: f32, pub depth: f32, pub shine: f32, pub fill: Color32, pub fill_a: f32 }
 
 static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
+/// The window is gone, and everything made for it.
+pub fn let_go() { *GPU.lock().unwrap() = None }
 
 unsafe fn program(gl: &glow::Context, frag: &str) -> glow::Program { unsafe {
     let v = ShaderVersion::get(gl);

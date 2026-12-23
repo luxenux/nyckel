@@ -1,6 +1,6 @@
 //! Search: what makes a good match, the window that answers while you type, and the page with everything that was found.
 //! Looking only ever lists. A server that fetches music from elsewhere does so for a song that is played, never here.
-use crate::{api::*, app::*, color::alpha, covers::Size, motion::*, overlay::Thing, widgets::*};
+use crate::{api::*, app::*, color::{alpha, lerp}, covers::Size, motion::*, overlay::Thing, widgets::*};
 use egui::*;
 use std::{cmp::Reverse, collections::HashSet, sync::{Arc, atomic::{AtomicU64, Ordering::Relaxed}}};
 
@@ -223,9 +223,10 @@ impl App {
         (art, if outside(&a.id) { "Not in your library".into() } else if a.albums > 0 { count(a.albums as usize, "album") } else { match self.albums_by(&a.id).count() { 0 => "On songs in your library".into(), n => count(n, "album") } })
     }
     /// Marks a song the server would first have to download.
-    pub fn cloud(&self, ui: &Ui, p: &Painter, c: Pos2, size: f32, live: bool) {
-        icon(p, c, ic::CLOUD_ARROW_DOWN, size, self.th.text2); let r = Rect::from_center_size(c, Vec2::splat(26.0));
-        if live && ui.input(|i| i.pointer.hover_pos()).is_some_and(|q| r.contains(q) && ui.clip_rect().contains(q)) { tip(ui, r, "Not in your library yet. Playing it downloads it.") }
+    pub fn cloud(&mut self, ui: &Ui, p: &Painter, id: Id, s: &Arc<Song>, c: Pos2, size: f32, live: bool) {
+        let id = id.with("cloud"); let r = Rect::from_center_size(c, Vec2::splat(30.0)); let on = self.coming.contains(&s.id); let name = if on { "Downloading" } else { "Download to Library" }; let h = hit(ui, id, r, live); tag(ui, id, Role::Button, name); let o = self.m.flag(id, h.over || h.focus, SNAP);
+        let a = if !on { 1.0 } else if self.m.reduce { 0.7 } else { self.m.moving = true; 0.6 + 0.4 * (self.now as f32 * 4.0).sin() }; icon(p, c, ic::CLOUD_ARROW_DOWN, size * (1.0 + 0.12 * o), if on { alpha(self.th.mark, a) } else { lerp(self.th.text2, self.th.text, o) });
+        if h.over { tip(ui, r, name) } if h.focus { ring(p, &self.th, r.shrink(2.0), 13.0) } if h.click && !on { self.keep(std::slice::from_ref(s), &s.title) }
     }
 
     // ---- the window ------------------------------------------------------------------------------
@@ -324,6 +325,7 @@ impl App {
                 Row::Album(k) => { let x = &f.albums[k]; (if playlist(x) { "Playlist" } else { "Album" }, x.name.clone(), x.artist.clone(), if x.year > 0 { x.year.to_string() } else { String::new() }, x.cover.clone(), false, Some(Thing::Album(x.clone()))) }
                 Row::Song(k) => { let x = &f.songs[k]; ("Song", x.title.clone(), x.artist.clone(), if fold(&x.album) == fold(&x.title) { String::new() } else { x.album.clone() }, self.art(x), self.outside(x), Some(Thing::Song { song: x.clone(), list: None, queue: None })) }
             };
+            let away = if let Row::Song(k) = answer.rows[i] { far.then(|| f.songs[k].clone()) } else { None };
             let id = Id::unique(("found", i));
             let h = hit(ui, id, row.intersect(list), live);
             if h.over && moved && self.search.sel != Some(i) { self.search.sel = Some(i); self.search.aimed = false }
@@ -338,7 +340,7 @@ impl App {
             let s = text_in(&cp, pos2(x, row.center().y + 11.0), Align2::LEFT_CENTER, &sub, 13.5, 430.0, th.text2, if more.is_empty() { 440.0 } else { 270.0 });
             if !more.is_empty() { text_in(&cp, pos2(s.right() + 12.0, row.center().y + 11.0), Align2::LEFT_CENTER, &more, 13.5, 430.0, th.text3, x + 440.0 - s.right() - 12.0); }
             let k = text(&cp, row.right_center() - vec2(18.0, 0.0), Align2::RIGHT_CENTER, kind, 13.0, 430.0, th.text2);
-            if far { self.cloud(ui, &cp, pos2(k.left() - 18.0, row.center().y), 16.0, live) }
+            if let Some(s) = away { self.cloud(ui, &cp, id, &s, pos2(k.left() - 18.0, row.center().y), 16.0, live) }
             if h.alt && let Some(what) = thing { self.open_menu(h.at.unwrap_or(row.center()), what) }
         }
         let row = place(all);
@@ -396,7 +398,7 @@ impl App {
         v.p.galley(tr.min, title, th.text);
         let line = pos2(v.r.left(), 170.0 - sy);
         let far = tab == 0 && songs.iter().any(|s| self.outside(s));
-        let status = if busy && ns == [0; 3] { "Searching…".to_owned() } else if far { "marks songs that aren't in your library yet. Playing one downloads that song only.".into() } else { String::new() };
+        let status = if busy && ns == [0; 3] { "Searching…".to_owned() } else if far { "marks songs that aren't in your library yet. Playing one downloads that song only, and so does a click on its cloud.".into() } else { String::new() };
         if far { icon(&v.p, line + vec2(9.0, 0.0), ic::CLOUD_ARROW_DOWN, 17.0, alpha(th.text2, e)); }
         text(&v.p, line + vec2(if far { 26.0 } else { 0.0 }, 0.0), Align2::LEFT_CENTER, &status, 14.5, 430.0, alpha(th.text2, e));
         if !v.old { say(ui, Id::unique("page-title"), tr, Role::Heading, &format!("Results for {q}, {}, {}, {}", count(ns[0], "song"), count(ns[1], "album"), count(ns[2], "artist"))) }

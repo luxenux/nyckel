@@ -31,6 +31,8 @@ impl Shared {
     pub fn pos(&self) -> f32 { f32::from_bits(self.pos.load(Relaxed)) }
     /// How much of a song has arrived, from 0 to 1. It is 0 while the server hasn't said how much there will be.
     pub fn loaded(&self, id: &str) -> f32 { self.load.lock().unwrap().as_ref().filter(|l| l.0 == id).map_or(0.0, |l| l.1.loaded()) }
+    /// Since when nothing has come of a song that was asked for, whether the server downloads it first, and whether it said that the song isn't ready.
+    pub fn awaited(&self, id: &str) -> Option<(Duration, bool, bool)> { let l = self.load.lock().unwrap(); let s = &l.as_ref().filter(|l| l.0 == id)?.1; let st = s.st.lock().unwrap(); (st.written == 0 && !st.done).then(|| (s.asked.elapsed(), s.wait_for_download, s.late.load(Relaxed))) }
     /// Copies the most recent `out.len()` mono samples and returns their sample rate.
     pub fn tail(&self, out: &mut [f32]) -> f32 {
         let (h, n) = (self.head.load(Relaxed), out.len());
@@ -46,7 +48,7 @@ impl Fill {
         self.error.is_none() && (self.done || (!wait_for_download && self.len.is_some_and(|l| self.written > HEAD.min(l / 4))))
     }
 }
-struct Spool { file: File, st: Mutex<Fill>, cv: Condvar, cancel: AtomicBool, wait_for_download: bool }
+struct Spool { file: File, st: Mutex<Fill>, cv: Condvar, cancel: AtomicBool, wait_for_download: bool, late: AtomicBool, asked: Instant }
 impl Spool {
     /// The length of a converted song is a guess, so only the end of the download counts as all of it.
     fn loaded(&self) -> f32 { let s = self.st.lock().unwrap(); if s.done { 1.0 } else { s.len.map_or(0.0, |l| (s.written as f32 / l.max(1) as f32).min(0.98)) } }
@@ -106,18 +108,18 @@ impl Track {
     fn has(&self, t: f32) -> bool { match &self.feed { Feed::File(s) => { let s = s.st.lock().unwrap(); s.done || s.len.is_some_and(|l| s.written as f32 > l as f32 * (t / self.song.secs.max(1.0) + 0.02)) } Feed::Live(_) => false } }
 }
 
-fn fetch(api: Api, song: Arc<Song>, mp3: bool, ev: Sender<Ev>, wake: egui::Context) -> io::Result<Track> {
+/// `brief` is for a song that is only wanted right now, and not waited for.
+fn fetch(api: Api, song: Arc<Song>, mp3: bool, brief: bool, ev: Sender<Ev>, wake: egui::Context) -> io::Result<Track> {
     let track = |feed, hint: &str| Track { song: song.clone(), feed, gain: Arc::new(1f32.to_bits().into()), tapped: Arc::new(true.into()), mp3, hint: hint.into() };
     if !song.live.is_empty() { return Ok(track(Feed::Live(tune_in(api, &song, ev, wake)?), "")) }
-    let (url, rate) = api.stream(&song, mp3);
-    let spool = Arc::new(Spool { file: temp()?, st: Default::default(), cv: Condvar::new(), cancel: AtomicBool::new(false), wait_for_download: api.downloads_on_demand(&song) });
-    let (s, g) = (spool.clone(), song.clone()); let hint = if rate.is_some() { "mp3".to_owned() } else { song.suffix.to_ascii_lowercase() }; let kind = hint.clone();
+    let rate = api.stream(&song, mp3).1;
+    let spool = Arc::new(Spool { file: temp()?, st: Default::default(), cv: Condvar::new(), cancel: AtomicBool::new(false), wait_for_download: api.downloads_on_demand(&song), late: false.into(), asked: Instant::now() });
+    let (s, g, again) = (spool.clone(), song.clone(), wake.clone()); let hint = if rate.is_some() { "mp3".to_owned() } else { song.suffix.to_ascii_lowercase() }; let kind = hint.clone();
     thread::Builder::new().name("fetch".into()).spawn(move || {
         let run = || -> Result<(), String> {
-            let mut r = api.open_stream(&url, s.wait_for_download)?;
+            let mut r = api.bring(&g, mp3, &|| { s.late.store(true, Relaxed); again.request_repaint() }, &|| brief || s.cancel.load(Relaxed))?.0;
             let head = |k: &str| r.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
-            let (kind, len) = (head("content-type"), head("content-length"));
-            if kind.contains("json") || kind.contains("xml") { return Err(format!("The server refused to stream \"{}\".", g.title)) }
+            let len = head("content-length");
             // A converted stream has no known length, but its bit rate gives a close guess.
             s.st.lock().unwrap().len = len.parse().ok().or(rate.map(|k| (k as f32 * 125.0 * g.secs.max(1.0)) as u64));
             let (mut body, mut buf, mut at) = (r.body_mut().with_config().limit(crate::api::BIGGEST).reader(), vec![0u8; 64 << 10], 0u64);
@@ -288,7 +290,8 @@ fn curve(t: f32) -> f32 { (t.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin(
 impl Engine {
     fn tell(&self, e: Ev) { let _ = self.ev.send(e); self.ctx.request_repaint() }
     fn give_up(&mut self, m: String) { self.cur = None; self.sh.buffering.store(false, Relaxed); self.tell(Ev::Failed(m)) }
-    fn get(&self, song: Arc<Song>, mp3: bool) -> io::Result<Track> { fetch(self.api.clone(), song, mp3, self.ev.clone(), self.ctx.clone()) }
+    fn get(&self, song: Arc<Song>, mp3: bool) -> io::Result<Track> { fetch(self.api.clone(), song, mp3, false, self.ev.clone(), self.ctx.clone()) }
+    fn clip(&self, song: Arc<Song>, mp3: bool) -> io::Result<Track> { fetch(self.api.clone(), song, mp3, true, self.ev.clone(), self.ctx.clone()) }
     fn gain(&self, s: &Song) -> f32 { let db = match self.level { Level::Off => 0.0, Level::Song => s.gain, Level::Album => if s.album_gain != 0.0 { s.album_gain } else { s.gain } }; 10f32.powf(db.clamp(-18.0, 6.0) / 20.0) }
     fn shape(&self) { self.desk.put(self.eq.map(|g| Curve::new(self.rate, &g))) }
     /// Songs already at the sound card's rate go through untouched.
@@ -341,7 +344,7 @@ impl Engine {
             Cmd::Play(false) => { self.fading.clear(); self.rest() }
             Cmd::Clip(Some(song)) => {
                 let id = song.id.clone(); self.coming = None; if self.clip.as_ref().is_some_and(|c| c.track.song.id == id) { return self.tell(Ev::Clip(id, true)) }
-                match self.open().and_then(|_| self.get(song, false).map_err(|e| e.to_string())) { Ok(t) => self.coming = Some(t), Err(_) => self.tell(Ev::Clip(id, false)) }
+                match self.open().and_then(|_| self.clip(song, false).map_err(|e| e.to_string())) { Ok(t) => self.coming = Some(t), Err(_) => self.tell(Ev::Clip(id, false)) }
             }
             Cmd::Clip(None) => {
                 self.coming = None; self.end_clip(); if self.ebb.is_some() { self.rest() }
@@ -375,7 +378,7 @@ impl Engine {
             if c.player.empty() { let id = c.track.song.id.clone(); self.clip = None; self.tell(Ev::Clip(id, false)) }
         }
         let Some(t) = self.coming.take() else { return }; let id = t.song.id.clone(); let (ready, error) = t.state();
-        let source = if error.is_some() { None } else if !ready { self.coming = Some(t); return } else { match self.source(&t) { Ok(s) => Some(s), Err(_) if !t.mp3 => { if let Ok(t) = self.get(t.song.clone(), true) { self.coming = Some(t); return } None } Err(_) => None } };
+        let source = if error.is_some() { None } else if !ready { self.coming = Some(t); return } else { match self.source(&t) { Ok(s) => Some(s), Err(_) if !t.mp3 => { if let Ok(t) = self.clip(t.song.clone(), true) { self.coming = Some(t); return } None } Err(_) => None } };
         self.end_clip(); let Some(s) = source else { return self.tell(Ev::Clip(id, false)) };
         if self.want {
             // A station, or a song in its last moments, has nothing to fade.
@@ -570,7 +573,7 @@ mod tests {
             let api = Api::new(server, "test".into(), Arc::default());
             let song = Arc::new(Song { id: id.into(), suffix: "wav".into(), secs: 8.0, ..Default::default() });
             let (ev, _events) = unbounded();
-            let track = fetch(api, song.clone(), false, ev, egui::Context::default()).unwrap();
+            let track = fetch(api, song.clone(), false, false, ev, egui::Context::default()).unwrap();
             let Feed::File(spool) = &track.feed else { panic!("expected a file download") };
             wait_for(|| spool.st.lock().unwrap().written >= half as u64);
             assert_eq!(track.state(), (early, None));
@@ -601,7 +604,7 @@ mod tests {
         });
         let api = Api::new(crate::store::Server { base, ..Default::default() }, "test".into(), Arc::default());
         let song = Arc::new(Song { id: "local-42".into(), suffix: "flac".into(), secs: 8.0, ..Default::default() });
-        let track = fetch(api, song, false, unbounded().0, egui::Context::default()).unwrap(); let Feed::File(s) = &track.feed else { panic!("expected a file download") };
+        let track = fetch(api, song, false, false, unbounded().0, egui::Context::default()).unwrap(); let Feed::File(s) = &track.feed else { panic!("expected a file download") };
         wait_for(|| s.st.lock().unwrap().written >= half as u64);
         let mut player = Reader { s: s.clone(), pos: 0 }; let mut heard = vec![0; 4096]; player.read_exact(&mut heard).unwrap();
         send_rest.send(()).unwrap(); peer.join().unwrap(); wait_for(|| s.st.lock().unwrap().done);

@@ -1,5 +1,5 @@
 //! Keeps Nyckel within reach while its window is closed: an icon by the clock on Windows and on Linux desktops that have
-//! a place for one, and the Dock on a Mac. It also makes sure there is only one Nyckel to find.
+//! a place for one, and in the menu bar on a Mac. It also makes sure there is only one Nyckel to find.
 use crate::media::{Ask, Now};
 use crossbeam_channel::Sender;
 use egui::Context;
@@ -14,8 +14,7 @@ struct Says { line: String, playing: bool, loaded: bool }
 
 pub struct Tray { has: Arc<Has>, icon: Option<sys::Icon>, says: Says }
 impl Tray {
-    /// `hides` is whether the window can be taken off the screen at all, which Wayland doesn't let a program do.
-    pub fn start(ctx: Context, ask: Sender<Ask>, on: bool, hides: bool) -> Tray { let has = Arc::<Has>::default(); let icon = if hides { sys::Icon::start(ctx, ask, has.clone()) } else { None }; let t = Tray { has, icon, says: Says { line: "Nyckel".into(), ..Default::default() } }; t.show(on); t }
+    pub fn start(ctx: Context, ask: Sender<Ask>, on: bool) -> Tray { let has = Arc::<Has>::default(); let icon = sys::Icon::start(ctx, ask, has.clone()); let t = Tray { has, icon, says: Says { line: "Nyckel".into(), ..Default::default() } }; t.show(on); t }
     pub fn show(&self, on: bool) { if let Some(i) = &self.icon { i.show(on, &self.says) } }
     pub fn update(&mut self, n: &Now) {
         let s = Says { line: if n.uid == 0 { "Nyckel".into() } else if n.artist.is_empty() { n.title.clone() } else { format!("{} by {}", n.title, n.artist) }, playing: n.playing, loaded: n.uid > 0 };
@@ -25,14 +24,13 @@ impl Tray {
     pub fn can(&self) -> bool { self.icon.is_some() && self.has.can.load(Relaxed) }
     /// Whether something is there right now to bring a closed window back with.
     pub fn there(&self) -> bool { self.can() && self.has.up.load(Relaxed) }
-    /// Points out where Nyckel went, for whoever closes it to the tray for the first time.
+    /// Points out where Nyckel went, for whoever closes its window for the first time.
     pub fn hint(&self) { if let Some(i) = &self.icon { i.hint() } }
     pub fn stop(&mut self) { if let Some(i) = self.icon.take() { i.stop() } }
 }
 pub use sys::{already, hide};
 
 /// The menu, in order. `None` is a line between two groups.
-#[cfg(any(windows, target_os = "linux"))]
 fn menu(s: &Says) -> [Option<(&'static str, Ask, bool)>; 7] { [Some(("Open Nyckel", Ask::Raise, true)), None, Some((if s.playing { "Pause" } else { "Play" }, Ask::Toggle, s.loaded)), Some(("Next", Ask::Next, s.loaded)), Some(("Previous", Ask::Prev, s.loaded)), None, Some(("Quit Nyckel", Ask::Quit, true))] }
 
 #[cfg(windows)]
@@ -139,17 +137,22 @@ mod sys {
     }
     pub fn hide() {}
 
-    enum Do { Show(bool, Says), Say(Says), Stop }
+    enum Do { Show(bool, Says), Say(Says), Hint, Stop }
     pub struct Icon { tx: Sender<Do>, thread: thread::JoinHandle<()> }
     impl Icon {
         pub fn start(ctx: Context, ask: Sender<Ask>, has: Arc<Has>) -> Option<Icon> { let (tx, rx) = unbounded(); let thread = thread::Builder::new().name("tray".into()).spawn(move || run(ctx, ask, has, rx)).ok()?; Some(Icon { tx, thread }) }
         pub fn show(&self, on: bool, s: &Says) { let _ = self.tx.send(Do::Show(on, s.clone())); }
         pub fn say(&self, s: &Says) { let _ = self.tx.send(Do::Say(s.clone())); }
-        pub fn hint(&self) {}
+        pub fn hint(&self) { let _ = self.tx.send(Do::Hint); }
         pub fn stop(self) { let _ = self.tx.send(Do::Stop); let _ = self.thread.join(); }
     }
     /// Whether the desktop has a tray. GNOME only does with an extension.
     fn host() -> zbus::Result<bool> { let c = Builder::session()?.method_timeout(Duration::from_secs(5)).build()?; Proxy::new(&c, "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher")?.get_property("IsStatusNotifierHostRegistered") }
+    fn tell(tray: bool) -> zbus::Result<()> {
+        let c = Builder::session()?.method_timeout(Duration::from_secs(5)).build()?; let more = std::collections::HashMap::from([("desktop-entry", zbus::zvariant::Value::from("nyckel"))]);
+        let how = if tray { "Click its icon in the tray to bring it back, or right-click it to quit. Settings has a switch for this." } else { "Open Nyckel again to bring its window back. Settings has a switch for this." };
+        c.call_method(Some("org.freedesktop.Notifications"), "/org/freedesktop/Notifications", Some("org.freedesktop.Notifications"), "Notify", &("Nyckel", 0u32, "nyckel", "Nyckel is still open", how, Vec::<&str>::new(), more, -1i32)).map(drop)
+    }
     fn run(ctx: Context, ask: Sender<Ask>, has: Arc<Has>, rx: Receiver<Do>) {
         has.can.store(host().unwrap_or(false), Relaxed); let mut item: Option<Handle<Item>> = None;
         for d in rx {
@@ -157,6 +160,7 @@ mod sys {
                 // It waits for a tray that isn't there yet, as when Nyckel starts together with the desktop.
                 Do::Show(true, says) if item.is_none() => { item = Item { ctx: ctx.clone(), ask: ask.clone(), has: has.clone(), says }.assume_sni_available(true).spawn().map_err(|e| eprintln!("no tray icon: {e}")).ok(); has.up.store(item.is_some(), Relaxed) }
                 Do::Show(true, says) | Do::Say(says) => if let Some(i) = &item { i.update(|t| t.says = says); },
+                Do::Hint => if let Err(e) = tell(item.is_some() && has.can.load(Relaxed)) { eprintln!("no notifications: {e}") },
                 Do::Show(false, _) | Do::Stop => { has.up.store(false, Relaxed); if let Some(i) = item.take() { i.shutdown().wait() } if matches!(d, Do::Stop) { return } }
             }
         }
@@ -181,15 +185,60 @@ mod sys {
     }
 }
 
-/// A Mac keeps a program in the Dock when its window closes, and a click there brings it back. That needs no icon of ours.
+/// A Mac keeps a program in the Dock when its window closes, and a click there brings it back. The icon in the menu bar
+/// does so too, and has the same menu as everywhere else.
 #[cfg(target_os = "macos")]
 mod sys {
     use super::*;
+    use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject, sel};
+    use objc2_app_kit::{NSApplication, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength};
+    use objc2_foundation::{NSData, NSSize, NSString};
+    use std::cell::RefCell;
+
     pub fn already() -> bool { false }
-    pub fn hide() { if let Some(m) = objc2::MainThreadMarker::new() { objc2_app_kit::NSApplication::sharedApplication(m).hide(None) } }
-    pub struct Icon;
+    pub fn hide() { if let Some(m) = MainThreadMarker::new() { NSApplication::sharedApplication(m).hide(None) } }
+
+    struct Ears { ctx: Context, ask: Sender<Ask> }
+    define_class!(
+        // SAFETY: NSObject asks nothing of its subclasses, and this one has no Drop.
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "NyckelMenu"]
+        #[ivars = Ears]
+        struct Target;
+
+        impl Target {
+            #[unsafe(method(picked:))]
+            fn picked(&self, x: &NSMenuItem) {
+                let Some(Some((_, a, _))) = super::menu(&Says::default()).into_iter().nth(x.tag() as usize) else { return };
+                // A window of a hidden program can't come to the front by itself.
+                if matches!(a, Ask::Raise) { NSApplication::sharedApplication(self.mtm()).unhide(None) } let e = self.ivars(); let _ = e.ask.send(a); e.ctx.request_repaint()
+            }
+        }
+    );
+    impl Target { fn new(m: MainThreadMarker, e: Ears) -> Retained<Self> { let this = Self::alloc(m).set_ivars(e); unsafe { msg_send![super(this), init] } } }
+
+    pub struct Icon { m: MainThreadMarker, ears: Retained<Target>, menu: Retained<NSMenu>, item: RefCell<Option<Retained<NSStatusItem>>> }
     impl Icon {
-        pub fn start(_: Context, _: Sender<Ask>, has: Arc<Has>) -> Option<Icon> { has.can.store(true, Relaxed); has.up.store(true, Relaxed); Some(Icon) }
-        pub fn show(&self, _: bool, _: &Says) {} pub fn say(&self, _: &Says) {} pub fn hint(&self) {} pub fn stop(self) {}
+        /// The Dock is there whether or not the icon is.
+        pub fn start(ctx: Context, ask: Sender<Ask>, has: Arc<Has>) -> Option<Icon> { let m = MainThreadMarker::new()?; has.can.store(true, Relaxed); has.up.store(true, Relaxed); let menu = NSMenu::new(m); menu.setAutoenablesItems(false); Some(Icon { m, ears: Target::new(m, Ears { ctx, ask }), menu, item: RefCell::default() }) }
+        pub fn show(&self, on: bool, s: &Says) {
+            let mut item = self.item.borrow_mut(); if !on { return if let Some(i) = item.take() { NSStatusBar::systemStatusBar().removeStatusItem(&i) } }
+            if item.is_none() {
+                let i = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength); i.setMenu(Some(&self.menu));
+                // Only its shape counts: the system draws it dark or light to go with the menu bar.
+                if let (Some(b), Some(p)) = (i.button(self.m), NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(include_bytes!("../assets/icons/menubar.png")))) { p.setSize(NSSize::new(21.0, 18.0)); p.setTemplate(true); b.setImage(Some(&p)) } *item = Some(i)
+            }
+            drop(item); self.say(s)
+        }
+        pub fn say(&self, s: &Says) {
+            let item = self.item.borrow(); let Some(i) = &*item else { return }; if let Some(b) = i.button(self.m) { b.setToolTip(Some(&NSString::from_str(&s.line))) } self.menu.removeAllItems();
+            for (n, x) in super::menu(s).into_iter().enumerate() {
+                let Some((name, _, on)) = x else { self.menu.addItem(&NSMenuItem::separatorItem(self.m)); continue };
+                // SAFETY: `picked:` takes a menu item, and the target lives as long as the menu does.
+                let x = unsafe { let x = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(self.m), &NSString::from_str(name), Some(sel!(picked:)), &NSString::from_str("")); x.setTarget(Some(&self.ears)); x }; x.setTag(n as isize); x.setEnabled(on); self.menu.addItem(&x)
+            }
+        }
+        pub fn hint(&self) {} pub fn stop(self) { self.show(false, &Says::default()) }
     }
 }

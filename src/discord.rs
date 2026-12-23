@@ -7,7 +7,7 @@
 use crate::{find::{core, fold, made_by}, store};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 use serde_json::{Value, json};
-use std::{collections::HashMap, io::{self, Read, Write}, sync::{Arc, atomic::{AtomicU8, Ordering::Relaxed}}, time::{Duration, Instant, SystemTime}};
+use std::{collections::HashMap, io::{self, Read, Write}, sync::{Arc, Mutex}, time::{Duration, Instant, SystemTime}};
 
 /// What Nyckel is called at Discord. It's public: every copy of a program sends the same one.
 const ID: &str = "1585245596715843646";
@@ -41,19 +41,20 @@ impl Playing {
 /// The start of a song that is `pos` seconds in.
 pub fn began(pos: f32) -> i64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64) - (pos * 1000.0) as i64 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Link { Off, Closed, Open, Refused }
+/// How things stand with Discord. `Open` says as whom, `Relay` that only a go-between answers, and `Unliked` why a song isn't shown.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub enum Link { Off, #[default] Closed, Open(String), Relay, Refused, Unliked(String) }
 
-pub struct Discord { tx: Option<Sender<Option<Playing>>>, last: Option<Playing>, link: Arc<AtomicU8>, ctx: egui::Context }
+pub struct Discord { tx: Option<Sender<Option<Playing>>>, last: Option<Playing>, link: Arc<Mutex<Link>>, ctx: egui::Context }
 impl Discord {
     pub fn new(ctx: egui::Context) -> Discord { Discord { tx: None, last: None, link: Arc::default(), ctx } }
-    pub fn link(&self) -> Link { if self.tx.is_none() { return Link::Off } match self.link.load(Relaxed) { 1 => Link::Open, 2 => Link::Refused, _ => Link::Closed } }
+    pub fn link(&self) -> Link { if self.tx.is_none() { Link::Off } else { self.link.lock().unwrap().clone() } }
     pub fn update(&mut self, on: bool, now: Option<Playing>) {
         // Letting go of the line ends the thread, and Discord takes the song down when its end closes.
         if !on || !known() { self.tx = None; self.last = None; return }
         let fresh = self.tx.is_none(); let tx = self.tx.get_or_insert_with(|| {
-            let (tx, rx) = unbounded(); let (link, ctx) = (Arc::<AtomicU8>::default(), self.ctx.clone()); self.link = link.clone();
-            let say = move |l: Link| { let n = match l { Link::Open => 1, Link::Refused => 2, _ => 0 }; if link.swap(n, Relaxed) != n { ctx.request_repaint() } };
+            let (tx, rx) = unbounded(); let (link, ctx) = (Arc::<Mutex<Link>>::default(), self.ctx.clone()); self.link = link.clone();
+            let say = move |l: Link| { let mut was = link.lock().unwrap(); if *was != l { *was = l; ctx.request_repaint() } };
             std::thread::Builder::new().name("discord".into()).spawn(move || serve(rx, say, connect, id())).expect("spawn discord thread"); tx
         });
         let same = match (&self.last, &now) { (Some(a), Some(b)) => a.like(b), (None, None) => true, _ => false }; if same && !fresh { return }
@@ -67,16 +68,22 @@ trait Wire: Read + Write + Send {}
 impl<T: Read + Write + Send> Wire for T {}
 type Line = Box<dyn Wire>;
 
-/// The Discord app listens on this computer only: on a pipe on Windows, on a socket elsewhere.
+/// The Discord app listens on this computer only: on a pipe on Windows, on a socket elsewhere. There can be several, and
+/// the first may be a go-between that leads nowhere, so all of them are told. This gives those not in `open` yet.
 #[cfg(windows)]
-fn connect() -> Option<Line> { (0..10).find_map(|n| std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\discord-ipc-{n}")).ok()).map(|f| Box::new(f) as Line) }
+fn connect(open: &[String]) -> Vec<(String, Line)> { (0..10).map(|n| format!(r"\\.\pipe\discord-ipc-{n}")).filter(|p| !open.contains(p)).filter_map(|p| { let f = std::fs::OpenOptions::new().read(true).write(true).open(&p).ok()?; Some((p, Box::new(f) as Line)) }).collect() }
 #[cfg(unix)]
-fn connect() -> Option<Line> {
+fn connect(open: &[String]) -> Vec<(String, Line)> { connect_in(&["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"].iter().find_map(|k| std::env::var_os(k).filter(|v| !v.is_empty())).map_or_else(|| "/tmp".into(), std::path::PathBuf::from), open) }
+#[cfg(unix)]
+fn connect_in(dir: &std::path::Path, open: &[String]) -> Vec<(String, Line)> {
     // Flatpak and Snap keep it in a folder of their own.
-    const ROOMS: [&str; 9] = ["", "app/com.discordapp.Discord", "app/com.discordapp.DiscordCanary", "app/dev.vencord.Vesktop", ".flatpak/com.discordapp.Discord/xdg-run", ".flatpak/dev.vencord.Vesktop/xdg-run", "snap.discord", "snap.discord-canary", "snap.discord-ptb"];
-    let dir = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"].iter().find_map(|k| std::env::var_os(k).filter(|v| !v.is_empty())).map_or_else(|| "/tmp".into(), std::path::PathBuf::from);
-    let s = ROOMS.iter().flat_map(|r| (0..10).map(move |n| (r, n))).find_map(|(r, n)| std::os::unix::net::UnixStream::connect(dir.join(r).join(format!("discord-ipc-{n}"))).ok())?;
-    let _ = (s.set_read_timeout(Some(Duration::from_secs(8))), s.set_write_timeout(Some(Duration::from_secs(8)))); Some(Box::new(s))
+    const ROOMS: [&str; 14] = ["", "app/com.discordapp.Discord", "app/com.discordapp.DiscordCanary", "app/com.discordapp.DiscordPTB", "app/dev.vencord.Vesktop", "app/io.github.equicord.equibop", "app/app.legcord.Legcord", ".flatpak/com.discordapp.Discord/xdg-run", ".flatpak/dev.vencord.Vesktop/xdg-run", ".flatpak/io.github.equicord.equibop/xdg-run", ".flatpak/app.legcord.Legcord/xdg-run", "snap.discord", "snap.discord-canary", "snap.discord-ptb"];
+    // Some people have a link in one place that leads to the other.
+    let mut seen = open.to_vec(); let mut all: Vec<(String, Line)> = vec![];
+    for (r, n) in ROOMS.iter().flat_map(|r| (0..10).map(move |n| (r, n))) {
+        let Ok(p) = std::fs::canonicalize(dir.join(r).join(format!("discord-ipc-{n}"))) else { continue }; let at = p.to_string_lossy().into_owned(); if seen.contains(&at) { continue } let Ok(s) = std::os::unix::net::UnixStream::connect(&p) else { continue };
+        let _ = (s.set_read_timeout(Some(Duration::from_secs(8))), s.set_write_timeout(Some(Duration::from_secs(8)))); seen.push(at.clone()); all.push((at, Box::new(s)))
+    } all
 }
 
 fn put(w: &mut Line, op: u32, v: &[u8]) -> io::Result<()> { let mut b = op.to_le_bytes().to_vec(); b.extend((v.len() as u32).to_le_bytes()); b.extend(v); w.write_all(&b)?; w.flush() }
@@ -88,11 +95,12 @@ fn take(w: &mut Line) -> io::Result<(u32, Vec<u8>)> {
 fn answer(w: &mut Line) -> io::Result<Value> {
     loop { match take(w)? { (1, b) => return serde_json::from_slice(&b).map_err(Into::into), (2, b) => return Err(if serde_json::from_slice::<Value>(&b).is_ok_and(|v| v["code"] == 4000) { io::ErrorKind::ConnectionRefused } else { io::ErrorKind::ConnectionAborted }.into()), (3, b) => put(w, 4, &b)?, _ => {} } }
 }
-fn greet(w: &mut Line, id: &str) -> io::Result<()> { put(w, 0, json!({ "v": 1, "client_id": id }).to_string().as_bytes())?; answer(w).map(drop) }
-/// Shows an activity, or takes it down if it's null. `false` means Discord didn't like it.
-fn show(w: &mut Line, v: &Value, nonce: u64) -> io::Result<bool> {
+/// Introduces Nyckel, and gives the name of who is signed in there. arRPC, which passes songs on to other Discord apps, names itself.
+fn greet(w: &mut Line, id: &str) -> io::Result<String> { put(w, 0, json!({ "v": 1, "client_id": id }).to_string().as_bytes())?; let v = answer(w)?; let u = &v["data"]["user"]; Ok(u["username"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(40).collect()) }
+/// Shows an activity, or takes it down if it's null. If Discord doesn't like it, this gives the reason.
+fn show(w: &mut Line, v: &Value, nonce: u64) -> io::Result<Option<String>> {
     let nonce = nonce.to_string(); put(w, 1, json!({ "cmd": "SET_ACTIVITY", "args": { "pid": std::process::id(), "activity": v }, "nonce": nonce }).to_string().as_bytes())?;
-    loop { let a = answer(w)?; if a["nonce"] == nonce.as_str() { return Ok(a["evt"] != "ERROR") } }
+    loop { let a = answer(w)?; if a["nonce"] == nonce.as_str() { return Ok((a["evt"] == "ERROR").then(|| a["data"]["message"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(120).collect())) } }
 }
 
 /// Discord wants between 2 and 128 letters. A name with one gets another that takes no room.
@@ -108,32 +116,50 @@ fn activity(p: &Playing, cover: Option<&str>, plain: bool) -> Value {
     if p.began > 0 { v["timestamps"] = json!({ "start": p.began, "end": p.began + (p.secs * 1000.0) as i64 }) } v
 }
 
+/// One of the Discord apps that are open. `plain` is for an older one, and `up` means a song is on show there.
+struct End { at: String, w: Line, who: String, plain: bool, up: bool, no: Option<String> }
+impl End {
+    /// `false` means it is gone.
+    fn tell(&mut self, p: Option<(&Playing, Option<&str>)>, n: &mut u64) -> bool {
+        let mut say = |plain: bool| { *n += 1; show(&mut self.w, &p.map_or(Value::Null, |(p, c)| activity(p, c, plain)), *n) }; let mut r = say(self.plain);
+        if !self.plain && p.is_some() && matches!(r, Ok(Some(_))) { r = say(true); if matches!(r, Ok(None)) { self.plain = true } }
+        let Ok(no) = r else { return false }; self.up = p.is_some() && no.is_none(); self.no = no.filter(|_| p.is_some()); true
+    }
+    fn relay(&self) -> bool { self.who.eq_ignore_ascii_case("arrpc") }
+}
+fn state(all: &[End], refused: bool) -> Link {
+    let own = || all.iter().filter(|e| !e.relay()); if all.is_empty() { return if refused { Link::Refused } else { Link::Closed } }
+    if all.iter().all(|e| e.no.is_some()) { return Link::Unliked(all[0].no.clone().unwrap()) } own().find(|e| e.no.is_none()).or(own().next()).map_or(Link::Relay, |e| Link::Open(e.who.clone()))
+}
+
 /// Keeps Discord up to date until the other end lets go.
-fn serve(rx: Receiver<Option<Playing>>, say: impl Fn(Link), connect: impl Fn() -> Option<Line>, id: String) {
+fn serve(rx: Receiver<Option<Playing>>, say: impl Fn(Link), connect: impl Fn(&[String]) -> Vec<(String, Line)>, id: String) {
     let (ask, asked) = unbounded::<Playing>(); let (out, found) = unbounded::<(String, Option<Option<String>>)>();
     std::thread::Builder::new().name("discord covers".into()).spawn(move || { let mut c = Covers::new(); while let Ok(mut p) = asked.recv() { while let Ok(q) = asked.try_recv() { p = q } if out.send((key(&p), c.find(&p))).is_err() { break } } }).expect("spawn cover thread");
-    let (mut want, mut line): (Option<Playing>, Option<Line>) = (None, None); let mut covers: HashMap<String, Option<String>> = HashMap::new(); let mut tries: HashMap<String, u8> = HashMap::new(); let mut since = Instant::now();
-    let (mut n, mut plain, mut up, mut busy) = (0u64, false, false, false); let long_ago = || Instant::now().checked_sub(GAP).unwrap_or_else(Instant::now); let mut last = long_ago(); let mut due = Some(Instant::now());
+    let mut want: Option<Playing> = None; let mut all: Vec<End> = vec![]; let mut covers: HashMap<String, Option<String>> = HashMap::new(); let mut tries: HashMap<String, u8> = HashMap::new(); let mut since = Instant::now();
+    // Whoever didn't answer or won't have us is left alone until then.
+    let mut shy: HashMap<String, (Instant, bool)> = HashMap::new(); let mut looked: Option<Instant> = None;
+    let (mut n, mut busy) = (0u64, false); let long_ago = || Instant::now().checked_sub(GAP).unwrap_or_else(Instant::now); let mut last = long_ago(); let mut due = Some(Instant::now());
     loop {
         let soon = due.map_or_else(never, |t| after(t.saturating_duration_since(Instant::now())));
         select! {
-            recv(rx) -> m => { let Ok(p) = m else { if up && let Some(w) = &mut line { let _ = show(w, &Value::Null, n + 1); } return }; let now = Instant::now(); due = Some(if p.is_none() { now.max(last + Duration::from_millis(600)) } else { (now + SETTLE).max(last + GAP) }); if p.as_ref().map(key) != want.as_ref().map(key) { tries.clear() } since = now; want = p; continue }
+            recv(rx) -> m => { let Ok(p) = m else { for e in all.iter_mut().filter(|e| e.up) { e.tell(None, &mut n); } return }; let now = Instant::now(); due = Some(if p.is_none() { now.max(last + Duration::from_millis(600)) } else { (now + SETTLE).max(last + GAP) }); if p.as_ref().map(key) != want.as_ref().map(key) { tries.clear() } since = now; want = p; continue }
             recv(found) -> m => { busy = false; if let Ok((k, c)) = m { if c.is_none() { due = Some(due.map_or(Instant::now() + PATIENCE, |t| t.min(Instant::now() + PATIENCE))) } let news = c.as_ref().is_some_and(Option::is_some); if let Some(c) = c { covers.insert(k.clone(), c); } if want.as_ref().is_some_and(|p| news && key(p) == k || key(p) != k && !covers.contains_key(&key(p))) { due = Some((last + GAP).max(Instant::now())) } } continue }
             recv(soon) -> _ => {}
         }
-        if line.is_none() {
-            let mut w = connect(); match w.as_mut().map(|w| greet(w, &id)) { Some(Ok(())) => { line = w; plain = false; say(Link::Open) } Some(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => { say(Link::Refused); due = Some(Instant::now() + 20 * AGAIN); continue } _ => { say(Link::Closed); due = Some(Instant::now() + AGAIN); continue } }
+        // Another Discord may have been opened in the meantime.
+        if all.is_empty() || looked.is_none_or(|t| t.elapsed() >= BEAT) {
+            let now = Instant::now(); looked = Some(now); shy.retain(|_, s| s.0 > now); let known: Vec<String> = all.iter().map(|e| e.at.clone()).chain(shy.keys().cloned()).collect();
+            for (at, mut w) in connect(&known) { match greet(&mut w, &id) { Ok(who) => all.push(End { at, w, who, plain: false, up: false, no: None }), Err(e) => { let no = e.kind() == io::ErrorKind::ConnectionRefused; shy.insert(at, (Instant::now() + AGAIN * if no { 20 } else { 1 }, no)); } } }
+            say(state(&all, shy.values().any(|s| s.1))); if all.is_empty() { due = Some(Instant::now() + AGAIN); continue }
         }
-        let w = line.as_mut().unwrap(); n += 1; let sent = match &want {
-            None => show(w, &Value::Null, n).map(|_| up = false),
-            Some(p) => {
-                let k = key(p); let c = covers.get(&k).cloned(); if c.is_none() && !busy && !k.is_empty() { let t = tries.entry(k).or_default(); if *t < TRIES { *t += 1; busy = true; let _ = ask.send(p.clone()); } }
-                // Most covers are here in a moment, and then the song and its cover appear together.
-                if c.is_none() && busy && since.elapsed() < WAIT { due = Some(since + WAIT); continue }
-                let c = c.flatten(); let mut r = show(w, &activity(p, c.as_deref(), plain), n); if !plain && matches!(r, Ok(false)) { plain = true; n += 1; r = show(w, &activity(p, c.as_deref(), true), n) } last = Instant::now(); r.map(|_| up = true)
-            }
-        };
-        due = Some(Instant::now() + if sent.is_ok() { BEAT } else { line = None; up = false; say(Link::Closed); Duration::from_secs(2) });
+        let cover = match &want { None => None, Some(p) => {
+            let k = key(p); let c = covers.get(&k).cloned(); if c.is_none() && !busy && !k.is_empty() { let t = tries.entry(k).or_default(); if *t < TRIES { *t += 1; busy = true; let _ = ask.send(p.clone()); } }
+            // Most covers are here in a moment, and then the song and its cover appear together.
+            if c.is_none() && busy && since.elapsed() < WAIT { due = Some(since + WAIT); continue } last = Instant::now(); c.flatten()
+        } };
+        all.retain_mut(|e| e.tell(want.as_ref().map(|p| (p, cover.as_deref())), &mut n)); say(state(&all, shy.values().any(|s| s.1)));
+        due = Some(Instant::now() + if all.is_empty() { Duration::from_secs(2) } else { BEAT });
     }
 }
 
@@ -149,7 +175,7 @@ struct Covers { agent: ureq::Agent, listen: String, music: String, archive: Stri
 impl Covers {
     fn new() -> Covers {
         // Only for trying things out against a server on this computer.
-        let here = std::env::var("NYCKEL_COVERS_FROM").ok().filter(|u| u.starts_with("http://127.0.0.1:"));
+        let here = std::env::var("NYCKEL_COVERS_FROM").ok().filter(|u| u.strip_prefix("http://127.0.0.1:").is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())));
         Covers::at(here.as_deref().unwrap_or("https://labs.api.listenbrainz.org"), here.as_deref().unwrap_or("https://musicbrainz.org"), here.as_deref().unwrap_or("https://coverartarchive.org"), store::read(&store::cache_dir().join("discord.json")).filter(Value::is_object).unwrap_or_else(|| json!({})), Duration::from_millis(1100))
     }
     fn at(listen: &str, music: &str, archive: &str, kept: Value, pause: Duration) -> Covers {
@@ -241,10 +267,12 @@ mod tests {
     fn read(s: &mut impl Read) -> Option<(u32, Value)> { let mut h = [0; 8]; s.read_exact(&mut h).ok()?; let mut b = vec![0; u32::from_le_bytes(h[4..].try_into().unwrap()) as usize]; s.read_exact(&mut b).ok()?; Some((u32::from_le_bytes(h[..4].try_into().unwrap()), serde_json::from_slice(&b).unwrap())) }
     fn write(s: &mut impl Write, op: u32, v: Value) { let b = v.to_string(); let mut f = op.to_le_bytes().to_vec(); f.extend((b.len() as u32).to_le_bytes()); f.extend(b.as_bytes()); s.write_all(&f).unwrap(); s.flush().unwrap() }
     /// The other end: takes the greeting, checks that anyone is there, and passes on what it is told to show.
-    fn discord(mut s: impl Read + Write, out: Sender<Value>) {
-        let (op, hello) = read(&mut s).unwrap(); assert_eq!((op, hello), (0, json!({ "v": 1, "client_id": "42" }))); write(&mut s, 1, json!({ "cmd": "DISPATCH", "evt": "READY", "nonce": null }));
+    fn discord(s: impl Read + Write, out: Sender<Value>) { app(s, out, "someone", false) }
+    fn app(mut s: impl Read + Write, out: Sender<Value>, who: &str, picky: bool) {
+        let (op, hello) = read(&mut s).unwrap(); assert_eq!((op, hello), (0, json!({ "v": 1, "client_id": "42" }))); write(&mut s, 1, json!({ "cmd": "DISPATCH", "evt": "READY", "nonce": null, "data": { "user": { "username": who } } }));
         while let Some((op, v)) = read(&mut s) {
             assert_eq!((op, &v["cmd"], &v["args"]["pid"]), (1, &json!("SET_ACTIVITY"), &json!(std::process::id()))); write(&mut s, 3, json!({ "hm": 1 })); assert_eq!(read(&mut s).unwrap(), (4, json!({ "hm": 1 })));
+            if picky && !v["args"]["activity"].is_null() { write(&mut s, 1, json!({ "cmd": "SET_ACTIVITY", "evt": "ERROR", "nonce": v["nonce"], "data": { "code": 4000, "message": "no such thing" } })); continue }
             write(&mut s, 1, json!({ "cmd": "SET_ACTIVITY", "evt": null, "nonce": v["nonce"] })); let _ = out.send(v["args"]["activity"].clone());
         }
         let _ = out.send(json!("gone"));
@@ -265,11 +293,29 @@ mod tests {
     #[test]
     fn it_tells_discord_and_takes_it_back() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap(); let at = l.local_addr().unwrap(); let (out, seen) = unbounded(); std::thread::spawn(move || for s in l.incoming() { let out = out.clone(); discord(s.unwrap(), out) });
-        let (tx, rx) = unbounded(); let states = Arc::new(Mutex::new(vec![])); let s2 = states.clone(); let t = std::thread::spawn(move || serve(rx, move |l| s2.lock().unwrap().push(l), move || TcpStream::connect(at).ok().map(|s| Box::new(s) as Line), "42".into()));
+        let (tx, rx) = unbounded(); let states = Arc::new(Mutex::new(vec![])); let s2 = states.clone(); let t = std::thread::spawn(move || serve(rx, move |l| s2.lock().unwrap().push(l), move |open| if open.is_empty() { vec![("one".into(), Box::new(TcpStream::connect(at).unwrap()) as Line)] } else { vec![] }, "42".into()));
         let next = || seen.recv_timeout(Duration::from_secs(9)).unwrap(); assert_eq!(next(), Value::Null);
         // Nobody to name, so there is no cover to look for. Of songs that were skipped, only the last is told.
         for i in 0..5 { tx.send(Some(playing(&format!("Song {i}"), "", ""))).unwrap() } assert_eq!(next()["details"], "Song 4"); tx.send(None).unwrap(); assert_eq!(next(), Value::Null);
-        tx.send(Some(playing("Last", "", ""))).unwrap(); assert_eq!(next()["details"], "Last"); drop(tx); assert_eq!(next(), Value::Null); assert_eq!(next(), "gone"); t.join().unwrap(); assert_eq!(*states.lock().unwrap(), [Link::Open]);
+        tx.send(Some(playing("Last", "", ""))).unwrap(); assert_eq!(next()["details"], "Last"); drop(tx); assert_eq!(next(), Value::Null); assert_eq!(next(), "gone"); t.join().unwrap(); let mut s = states.lock().unwrap().clone(); s.dedup(); assert_eq!(s, [Link::Open("someone".into())]);
+    }
+    #[test]
+    fn every_discord_that_is_open_hears_of_it() {
+        // A go-between that comes first, a Discord that likes nothing, and the one that counts.
+        let open = |who: &'static str, picky: bool| { let l = TcpListener::bind("127.0.0.1:0").unwrap(); let at = l.local_addr().unwrap(); let (out, seen) = unbounded(); std::thread::spawn(move || app(l.accept().unwrap().0, out, who, picky)); (at, seen) }; let next = |r: &Receiver<Value>| r.recv_timeout(Duration::from_secs(9)).unwrap();
+        let run = |ends: Vec<std::net::SocketAddr>| { let (tx, rx) = unbounded(); let state = Arc::new(Mutex::new(Link::Off)); let s = state.clone(); std::thread::spawn(move || serve(rx, move |l| *s.lock().unwrap() = l, move |open| ends.iter().filter(|a| !open.contains(&a.to_string())).map(|a| (a.to_string(), Box::new(TcpStream::connect(a).unwrap()) as Line)).collect(), "42".into())); (tx, state) };
+        let until = |s: &Arc<Mutex<Link>>, l: Link| { for _ in 0..90 { if *s.lock().unwrap() == l { return } std::thread::sleep(Duration::from_millis(100)) } panic!("{:?} and not {l:?}", s.lock().unwrap()) };
+        let ((a, heard_a), (b, _b), (c, heard_c)) = (open("arrpc", false), open("picky", true), open("someone", false)); let (tx, state) = run(vec![a, b, c]); tx.send(Some(playing("Lemon", "", ""))).unwrap();
+        for h in [&heard_a, &heard_c] { while next(h)["details"] != "Lemon" {} } until(&state, Link::Open("someone".into())); drop(tx);
+        let (a, _a) = open("arrpc", false); let (_tx, state) = run(vec![a]); until(&state, Link::Relay);
+        let (b, _b) = open("picky", true); let (tx, state) = run(vec![b]); until(&state, Link::Open("picky".into())); tx.send(Some(playing("Lemon", "", ""))).unwrap(); until(&state, Link::Unliked("no such thing".into()));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn sockets_are_found_wherever_they_are() {
+        // Not through the environment, which other tests share: a room of its own, with a link in it that leads to the same place.
+        let dir = std::env::temp_dir().join(format!("nyckel-ipc-{}", std::process::id())); let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(dir.join("app/dev.vencord.Vesktop")).unwrap(); let (one, two) = (dir.join("discord-ipc-1"), dir.join("app/dev.vencord.Vesktop/discord-ipc-0"));
+        let _l = (std::os::unix::net::UnixListener::bind(&one).unwrap(), std::os::unix::net::UnixListener::bind(&two).unwrap()); std::os::unix::fs::symlink(&two, dir.join("discord-ipc-0")).unwrap(); let all = connect_in(&dir, &[]); assert_eq!(all.len(), 2); assert_eq!(connect_in(&dir, &[all[0].0.clone()]).len(), 1); drop(all); let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn being_turned_away_is_noticed() {
@@ -284,7 +330,7 @@ mod tests {
         unsafe extern "system" { fn CreateNamedPipeW(name: *const u16, open: u32, mode: u32, most: u32, out: u32, inn: u32, wait: u32, sec: *const std::ffi::c_void) -> RawHandle; fn ConnectNamedPipe(h: RawHandle, o: *mut std::ffi::c_void) -> i32; }
         let name: Vec<u16> = "\\\\.\\pipe\\discord-ipc-7\0".encode_utf16().collect(); let h = unsafe { CreateNamedPipeW(name.as_ptr(), 3, 0, 1, 65536, 65536, 0, std::ptr::null()) }; assert!(h as isize != -1); let h = h as usize; let (out, seen) = unbounded();
         std::thread::spawn(move || { unsafe { ConnectNamedPipe(h as RawHandle, std::ptr::null_mut()) }; discord(unsafe { std::fs::File::from_raw_handle(h as RawHandle) }, out) });
-        let mut w = connect().expect("the pipe"); greet(&mut w, "42").unwrap(); assert!(show(&mut w, &activity(&playing("Lemon", "", ""), None, false), 1).unwrap()); assert_eq!(seen.recv_timeout(Duration::from_secs(5)).unwrap()["details"], "Lemon"); drop(w); assert_eq!(seen.recv_timeout(Duration::from_secs(5)).unwrap(), "gone");
+        let mut w = connect(&[]).pop().expect("the pipe").1; assert_eq!(greet(&mut w, "42").unwrap(), "someone"); assert_eq!(show(&mut w, &activity(&playing("Lemon", "", ""), None, false), 1).unwrap(), None); assert_eq!(seen.recv_timeout(Duration::from_secs(5)).unwrap()["details"], "Lemon"); drop(w); assert_eq!(seen.recv_timeout(Duration::from_secs(5)).unwrap(), "gone");
     }
 
     /// A pretend MusicBrainz and archive in one. It is busy the first time, as the real one often is.

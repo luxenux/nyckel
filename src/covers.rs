@@ -38,6 +38,8 @@ impl Covers {
         }
         Covers { ctx, map: HashMap::new(), asked: HashSet::new(), retry_at: HashMap::new(), pals: HashMap::new(), jobs, bell, rx, frame: 0, now: 0.0, busy: 0 }
     }
+    /// Forgets what is on the graphics card, which goes with the window. The colours stay.
+    pub fn let_go(&mut self) { self.map.clear() }
     pub fn begin(&mut self, now: f64) {
         self.frame += 1; self.now = now;
         for d in self.rx.try_iter().take(6) {
