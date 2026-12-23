@@ -12,7 +12,7 @@ pub enum Kind { #[default] Subsonic, Jellyfin }
 pub enum What { Song, Album }
 
 #[derive(Clone, Debug, Default)]
-pub struct Album { pub id: String, pub name: String, pub artist: String, pub artist_id: String, pub cover: String, pub year: u32, pub songs: u32, pub secs: u32, pub created: String, pub genres: Vec<String>, pub starred: bool, pub rating: u8 }
+pub struct Album { pub id: String, pub name: String, pub artist: String, pub artist_id: String, pub cover: String, pub year: u32, pub songs: u32, pub secs: u32, pub created: String, pub genres: Vec<String>, pub starred: bool, pub rating: u8, pub mbid: String }
 /// `entry` identifies a song's place in a Jellyfin playlist; `live` is set for radio, to the stream's address.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Song { pub id: String, pub title: String, pub artist: String, pub artist_id: String, pub album: String, pub album_id: String, pub cover: String, pub secs: f32, pub track: u32, pub starred: bool, pub suffix: String, pub gain: f32, pub album_gain: f32, pub rating: u8, pub genre: String, pub entry: String, pub live: String }
@@ -49,7 +49,7 @@ pub(crate) fn n(v: &Value, k: &str) -> u32 { v[k].as_u64().unwrap_or(0) as u32 }
 pub(crate) fn list<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> { v[k].as_array().into_iter().flatten() }
 fn album(v: &Value) -> Arc<Album> {
     let mut genres: Vec<String> = list(v, "genres").map(|g| s(g, "name")).filter(|g| !g.is_empty()).collect(); if genres.is_empty() && v["genre"].is_string() { genres.push(s(v, "genre")) }
-    Arc::new(Album { id: s(v, "id"), name: s(v, "name"), artist: s(v, "artist").trim_start_matches("🎵 ").into(), artist_id: s(v, "artistId"), cover: s(v, "coverArt"), year: n(v, "year"), songs: n(v, "songCount"), secs: n(v, "duration"), created: s(v, "created"), genres, starred: v["starred"].is_string(), rating: n(v, "userRating").min(5) as u8 })
+    Arc::new(Album { id: s(v, "id"), name: s(v, "name"), artist: s(v, "artist").trim_start_matches("🎵 ").into(), artist_id: s(v, "artistId"), cover: s(v, "coverArt"), year: n(v, "year"), songs: n(v, "songCount"), secs: n(v, "duration"), created: s(v, "created"), genres, starred: v["starred"].is_string(), rating: n(v, "userRating").min(5) as u8, mbid: s(v, "musicBrainzId") })
 }
 fn song(v: &Value) -> Arc<Song> { let gain = |k: &str| v["replayGain"][k].as_f64().unwrap_or(0.0) as f32; Arc::new(Song { id: s(v, "id"), title: s(v, "title"), artist: s(v, "artist"), artist_id: s(v, "artistId"), album: s(v, "album"), album_id: s(v, "albumId"), cover: s(v, "coverArt"), secs: v["duration"].as_f64().unwrap_or(0.0) as f32, track: n(v, "track"), starred: v["starred"].is_string(), suffix: s(v, "suffix"), gain: gain("trackGain"), album_gain: gain("albumGain"), rating: n(v, "userRating").min(5) as u8, genre: s(v, "genre"), ..Default::default() }) }
 fn counted(v: &Value) -> Count { let by = list(v, "artists").next().map(|a| s(a, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| s(v, "artist")); Count { song: song(v), by, year: n(v, "year"), plays: n(v, "playCount"), last: s(v, "played"), added: s(v, "created") } }

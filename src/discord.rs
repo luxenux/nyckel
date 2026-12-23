@@ -1,0 +1,285 @@
+//! Rich Presence: tells the Discord app on this computer what is playing, for one's profile there. All of it is off
+//! until someone turns it on, and nothing is looked up unless Discord is open.
+//!
+//! Discord shows a picture by its web address. The address of a cover on one's own server holds the sign-in, so covers
+//! come from the Cover Art Archive instead, by way of MusicBrainz. Both are free, public and run by non-profits.
+use crate::{find::{core, fold, made_by}, store};
+use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
+use serde_json::{Value, json};
+use std::{collections::HashMap, io::{self, Read, Write}, sync::{Arc, atomic::{AtomicU8, Ordering::Relaxed}}, time::{Duration, Instant, SystemTime}};
+
+/// What Nyckel is called at Discord. It's public: every copy of a program sends the same one.
+const ID: &str = "1585245596715843646";
+const ICON: &str = "https://raw.githubusercontent.com/luxenux/nyckel/main/assets/icons/512.png";
+/// MusicBrainz asks programs to say who they are and where to find their makers.
+const AGENT: &str = concat!("Nyckel/", env!("CARGO_PKG_VERSION"), " ( https://github.com/luxenux/nyckel )");
+/// Discord takes five changes in twenty seconds.
+const GAP: Duration = Duration::from_millis(4200);
+/// Long enough for someone skipping through songs to arrive at one.
+const SETTLE: Duration = Duration::from_millis(500);
+const WAIT: Duration = Duration::from_millis(2500);
+const AGAIN: Duration = Duration::from_secs(15);
+/// How often it is said again, which is also how a Discord that was closed gets noticed.
+const BEAT: Duration = Duration::from_secs(30);
+
+fn id() -> String { std::env::var("NYCKEL_DISCORD_ID").ok().filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).unwrap_or_else(|| ID.into()) }
+/// Whether this copy has a name at Discord at all.
+pub fn known() -> bool { !id().is_empty() }
+
+/// What is playing. `began` is when the song would have started had it played straight through, in milliseconds, and 0
+/// while there is nothing to count: radio, or a song that is still loading. `mbid` is the album's MusicBrainz number.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Playing { pub title: String, pub artist: String, pub album: String, pub album_artist: String, pub mbid: String, pub radio: bool, pub began: i64, pub secs: f32 }
+impl Playing {
+    /// Whether saying `o` after this would change nothing anyone can see.
+    fn like(&self, o: &Playing) -> bool { (self.began == 0) == (o.began == 0) && (self.began - o.began).abs() < 1500 && Playing { began: 0, ..self.clone() } == Playing { began: 0, ..o.clone() } }
+}
+/// The start of a song that is `pos` seconds in.
+pub fn began(pos: f32) -> i64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64) - (pos * 1000.0) as i64 }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Link { Off, Closed, Open, Refused }
+
+pub struct Discord { tx: Option<Sender<Option<Playing>>>, last: Option<Playing>, link: Arc<AtomicU8>, ctx: egui::Context }
+impl Discord {
+    pub fn new(ctx: egui::Context) -> Discord { Discord { tx: None, last: None, link: Arc::default(), ctx } }
+    pub fn link(&self) -> Link { if self.tx.is_none() { return Link::Off } match self.link.load(Relaxed) { 1 => Link::Open, 2 => Link::Refused, _ => Link::Closed } }
+    pub fn update(&mut self, on: bool, now: Option<Playing>) {
+        // Letting go of the line ends the thread, and Discord takes the song down when its end closes.
+        if !on || !known() { self.tx = None; self.last = None; return }
+        let fresh = self.tx.is_none(); let tx = self.tx.get_or_insert_with(|| {
+            let (tx, rx) = unbounded(); let (link, ctx) = (Arc::<AtomicU8>::default(), self.ctx.clone()); self.link = link.clone();
+            let say = move |l: Link| { let n = match l { Link::Open => 1, Link::Refused => 2, _ => 0 }; if link.swap(n, Relaxed) != n { ctx.request_repaint() } };
+            std::thread::Builder::new().name("discord".into()).spawn(move || serve(rx, say, connect, id())).expect("spawn discord thread"); tx
+        });
+        let same = match (&self.last, &now) { (Some(a), Some(b)) => a.like(b), (None, None) => true, _ => false }; if same && !fresh { return }
+        self.last = now.clone(); let _ = tx.send(now);
+    }
+}
+
+// ---- the line to Discord --------------------------------------------------------------------------------------
+
+trait Wire: Read + Write + Send {}
+impl<T: Read + Write + Send> Wire for T {}
+type Line = Box<dyn Wire>;
+
+/// The Discord app listens on this computer only: on a pipe on Windows, on a socket elsewhere.
+#[cfg(windows)]
+fn connect() -> Option<Line> { (0..10).find_map(|n| std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\discord-ipc-{n}")).ok()).map(|f| Box::new(f) as Line) }
+#[cfg(unix)]
+fn connect() -> Option<Line> {
+    // Flatpak and Snap keep it in a folder of their own.
+    const ROOMS: [&str; 9] = ["", "app/com.discordapp.Discord", "app/com.discordapp.DiscordCanary", "app/dev.vencord.Vesktop", ".flatpak/com.discordapp.Discord/xdg-run", ".flatpak/dev.vencord.Vesktop/xdg-run", "snap.discord", "snap.discord-canary", "snap.discord-ptb"];
+    let dir = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"].iter().find_map(|k| std::env::var_os(k).filter(|v| !v.is_empty())).map_or_else(|| "/tmp".into(), std::path::PathBuf::from);
+    let s = ROOMS.iter().flat_map(|r| (0..10).map(move |n| (r, n))).find_map(|(r, n)| std::os::unix::net::UnixStream::connect(dir.join(r).join(format!("discord-ipc-{n}"))).ok())?;
+    let _ = (s.set_read_timeout(Some(Duration::from_secs(8))), s.set_write_timeout(Some(Duration::from_secs(8)))); Some(Box::new(s))
+}
+
+fn put(w: &mut Line, op: u32, v: &[u8]) -> io::Result<()> { let mut b = op.to_le_bytes().to_vec(); b.extend((v.len() as u32).to_le_bytes()); b.extend(v); w.write_all(&b)?; w.flush() }
+fn take(w: &mut Line) -> io::Result<(u32, Vec<u8>)> {
+    let mut h = [0; 8]; w.read_exact(&mut h)?; let n = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]); if n(4) > 1 << 20 { return Err(io::ErrorKind::InvalidData.into()) }
+    let mut b = vec![0; n(4) as usize]; w.read_exact(&mut b)?; Ok((n(0), b))
+}
+/// The next answer that isn't Discord checking whether anyone is there. An error of kind `ConnectionRefused` means it won't have us.
+fn answer(w: &mut Line) -> io::Result<Value> {
+    loop { match take(w)? { (1, b) => return serde_json::from_slice(&b).map_err(Into::into), (2, b) => return Err(if serde_json::from_slice::<Value>(&b).is_ok_and(|v| v["code"] == 4000) { io::ErrorKind::ConnectionRefused } else { io::ErrorKind::ConnectionAborted }.into()), (3, b) => put(w, 4, &b)?, _ => {} } }
+}
+fn greet(w: &mut Line, id: &str) -> io::Result<()> { put(w, 0, json!({ "v": 1, "client_id": id }).to_string().as_bytes())?; answer(w).map(drop) }
+/// Shows an activity, or takes it down if it's null. `false` means Discord didn't like it.
+fn show(w: &mut Line, v: &Value, nonce: u64) -> io::Result<bool> {
+    let nonce = nonce.to_string(); put(w, 1, json!({ "cmd": "SET_ACTIVITY", "args": { "pid": std::process::id(), "activity": v }, "nonce": nonce }).to_string().as_bytes())?;
+    loop { let a = answer(w)?; if a["nonce"] == nonce.as_str() { return Ok(a["evt"] != "ERROR") } }
+}
+
+/// Discord wants between 2 and 128 letters. A name with one gets another that takes no room.
+fn text(s: &str) -> Option<String> {
+    let s = s.trim(); let long = |s: &str| s.encode_utf16().count(); if s.is_empty() { return None } if long(s) < 2 { return Some(format!("{s}\u{200b}")) } if long(s) <= 128 { return Some(s.into()) }
+    let mut n = 0; Some(s.chars().take_while(|c| { n += c.len_utf16(); n <= 127 }).collect::<String>().trim_end().to_owned() + "…")
+}
+/// How a song looks to Discord. `plain` leaves out what older versions of it don't know.
+fn activity(p: &Playing, cover: Option<&str>, plain: bool) -> Value {
+    // 2 is "Listening to", and what is shown beside one's name is the song and not the program.
+    let mut v = json!({ "type": 2, "details": text(&p.title), "assets": { "large_image": cover.unwrap_or(ICON) } }); if !plain { v["status_display_type"] = 2.into() }
+    if let Some(a) = text(&p.artist).or_else(|| p.radio.then(|| "Radio".into())) { v["state"] = a.into() } if let Some(a) = text(&p.album) { v["assets"]["large_text"] = a.into() }
+    if p.began > 0 { v["timestamps"] = json!({ "start": p.began, "end": p.began + (p.secs * 1000.0) as i64 }) } v
+}
+
+/// Keeps Discord up to date until the other end lets go.
+fn serve(rx: Receiver<Option<Playing>>, say: impl Fn(Link), connect: impl Fn() -> Option<Line>, id: String) {
+    let (ask, asked) = unbounded::<Playing>(); let (out, found) = unbounded::<(String, Option<Option<String>>)>();
+    std::thread::Builder::new().name("discord covers".into()).spawn(move || { let mut c = Covers::new(); while let Ok(mut p) = asked.recv() { while let Ok(q) = asked.try_recv() { p = q } if out.send((key(&p), c.find(&p))).is_err() { break } } }).expect("spawn cover thread");
+    let (mut want, mut line): (Option<Playing>, Option<Line>) = (None, None); let mut covers: HashMap<String, Option<String>> = HashMap::new(); let mut tries: HashMap<String, u8> = HashMap::new(); let mut since = Instant::now();
+    let (mut n, mut plain, mut up, mut busy) = (0u64, false, false, false); let long_ago = || Instant::now().checked_sub(GAP).unwrap_or_else(Instant::now); let mut last = long_ago(); let mut due = Some(Instant::now());
+    loop {
+        let soon = due.map_or_else(never, |t| after(t.saturating_duration_since(Instant::now())));
+        select! {
+            recv(rx) -> m => { let Ok(p) = m else { if up && let Some(w) = &mut line { let _ = show(w, &Value::Null, n + 1); } return }; let now = Instant::now(); due = Some(if p.is_none() { now.max(last + Duration::from_millis(600)) } else { (now + SETTLE).max(last + GAP) }); since = now; want = p; continue }
+            recv(found) -> m => { busy = false; if let Ok((k, c)) = m { let news = c.as_ref().is_some_and(Option::is_some); if let Some(c) = c { covers.insert(k.clone(), c); } if want.as_ref().is_some_and(|p| news || key(p) != k) { due = Some((last + GAP).max(Instant::now())) } } continue }
+            recv(soon) -> _ => {}
+        }
+        if line.is_none() {
+            let mut w = connect(); match w.as_mut().map(|w| greet(w, &id)) { Some(Ok(())) => { line = w; plain = false; say(Link::Open) } Some(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => { say(Link::Refused); due = Some(Instant::now() + 20 * AGAIN); continue } _ => { say(Link::Closed); due = Some(Instant::now() + AGAIN); continue } }
+        }
+        let w = line.as_mut().unwrap(); n += 1; let sent = match &want {
+            None => show(w, &Value::Null, n).map(|_| up = false),
+            Some(p) => {
+                let k = key(p); let c = covers.get(&k).cloned(); if c.is_none() && !busy && !k.is_empty() { let t = tries.entry(k).or_default(); if *t < 3 { *t += 1; busy = true; let _ = ask.send(p.clone()); } }
+                // Most covers are here in a moment, and then the song and its cover appear together.
+                if c.is_none() && busy && since.elapsed() < WAIT { due = Some(since + WAIT); continue }
+                let c = c.flatten(); let mut r = show(w, &activity(p, c.as_deref(), plain), n); if !plain && matches!(r, Ok(false)) { plain = true; n += 1; r = show(w, &activity(p, c.as_deref(), true), n) } last = Instant::now(); r.map(|_| up = true)
+            }
+        };
+        due = Some(Instant::now() + if sent.is_ok() { BEAT } else { line = None; up = false; say(Link::Closed); Duration::from_secs(2) });
+    }
+}
+
+// ---- covers ---------------------------------------------------------------------------------------------------
+
+/// Songs with the same one share a cover.
+fn key(p: &Playing) -> String { if p.artist.is_empty() || p.radio && p.title == p.album { return String::new() } if p.album.is_empty() || p.radio { format!("{}|{}|", p.artist, p.title) } else { format!("{}|{}|{}", lead(p), p.album, p.mbid) } }
+/// Whose album it is.
+fn lead(p: &Playing) -> &str { if p.album_artist.is_empty() || fold(&p.album_artist) == "various artists" { &p.artist } else { &p.album_artist } }
+
+/// Finds covers. What it found is kept on disk, so nobody is asked twice about the same album.
+struct Covers { agent: ureq::Agent, music: String, archive: String, kept: Value, last: Option<Instant>, pause: Duration }
+impl Covers {
+    fn new() -> Covers {
+        // Only for trying things out against a server on this computer.
+        let here = std::env::var("NYCKEL_COVERS_FROM").ok().filter(|u| u.starts_with("http://127.0.0.1:"));
+        Covers::at(here.as_deref().unwrap_or("https://musicbrainz.org"), here.as_deref().unwrap_or("https://coverartarchive.org"), store::read(&store::cache_dir().join("discord.json")).filter(Value::is_object).unwrap_or_else(|| json!({})), Duration::from_millis(1100))
+    }
+    fn at(music: &str, archive: &str, kept: Value, pause: Duration) -> Covers {
+        let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+        let agent = ureq::Agent::config_builder().tls_config(tls).timeout_connect(Some(Duration::from_secs(8))).timeout_recv_response(Some(Duration::from_secs(15))).timeout_recv_body(Some(Duration::from_secs(15))).max_redirects(0).max_redirects_will_error(false).http_status_as_error(false).user_agent(AGENT).build().new_agent();
+        Covers { agent, music: music.into(), archive: archive.into(), kept, last: None, pause }
+    }
+    /// The address of a cover. `Some(None)` means there is none, `None` that nobody could be asked.
+    fn find(&mut self, p: &Playing) -> Option<Option<String>> {
+        let k = key(p); if let Some(u) = self.kept[&k].as_str() { return Some(Some(u.into())) }
+        let u = self.search(p)?; if let Some(u) = &u { if self.kept.as_object().is_some_and(|m| m.len() >= 3000) { self.kept = json!({}) } self.kept[&k] = u.as_str().into(); store::write(&store::cache_dir().join("discord.json"), &self.kept) } Some(u)
+    }
+    fn search(&mut self, p: &Playing) -> Option<Option<String>> {
+        if number(&p.mbid) { let u = format!("{}/release/{}/front-500", self.archive, p.mbid); if self.there(&u)? { return Some(Some(u)) } }
+        let mut ids: Vec<String> = vec![];
+        if !p.album.is_empty() && !p.radio {
+            let v = self.ask("release-group", &format!("releasegroup:\"{}\" AND artist:({})", quoted(core(&p.album)), loose(lead(p))))?;
+            ids = pick(v["release-groups"].as_array().into_iter().flatten().filter(|g| by(g, lead(p))).map(|g| (g["title"].as_str().unwrap_or(""), g["id"].as_str().unwrap_or(""))), &p.album);
+        }
+        if let Some(u) = self.first(&ids)? { return Some(Some(u)) }
+        // An album under another name, or none at all: the song knows which releases it is on.
+        let v = self.ask("recording", &format!("recording:\"{}\" AND artist:({})", quoted(core(&p.title)), loose(&p.artist)))?; let (want, mut more) = (fold(core(&p.title)), vec![]);
+        for r in v["recordings"].as_array().into_iter().flatten().filter(|r| by(r, &p.artist) && fold(core(r["title"].as_str().unwrap_or(""))) == want) { for g in r["releases"].as_array().into_iter().flatten().map(|x| &x["release-group"]) { let (id, extra) = (g["id"].as_str().unwrap_or("").to_owned(), g["secondary-types"].as_array().is_some_and(|t| !t.is_empty())); if number(&id) && !ids.contains(&id) && !more.contains(&(extra, id.clone())) { more.push((extra, id)) } } }
+        // Compilations last.
+        more.sort_by_key(|x| x.0); self.first(&more.into_iter().map(|x| x.1).collect::<Vec<_>>())
+    }
+    fn first(&mut self, ids: &[String]) -> Option<Option<String>> { for id in ids.iter().take(3) { let u = format!("{}/release-group/{id}/front-500", self.archive); if self.there(&u)? { return Some(Some(u)) } } Some(None) }
+    /// The archive sends whoever asks for a cover it has on to where the picture is.
+    fn there(&self, u: &str) -> Option<bool> { match self.agent.head(u).call().ok()?.status().as_u16() { 200..=399 => Some(true), 400 | 404 => Some(false), _ => None } }
+    /// MusicBrainz takes one question a second, and says so when it has too many from everyone together.
+    fn ask(&mut self, kind: &str, q: &str) -> Option<Value> {
+        let u = format!("{}/ws/2/{kind}?fmt=json&limit=10&query={}", self.music, crate::api::enc(q));
+        for go in 0..4 {
+            if let Some(t) = self.last { std::thread::sleep((self.pause * if go > 0 { 2 } else { 1 }).saturating_sub(t.elapsed())) } let r = self.agent.get(&u).call(); self.last = Some(Instant::now());
+            if let Ok(mut r) = r { match r.status().as_u16() { 200 => return serde_json::from_slice(&r.body_mut().with_config().limit(4 << 20).read_to_vec().ok()?).ok(), 429 | 500.. => {} _ => return None } }
+        }
+        None
+    }
+}
+/// Whether this is a MusicBrainz number. Servers fill them in, and they end up in an address.
+fn number(s: &str) -> bool { s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') }
+fn quoted(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"") }
+/// Any of these words, with nothing in them that means something to the search. "AND" does, and "and" doesn't.
+fn loose(s: &str) -> String { let s: String = s.to_lowercase().chars().map(|c| if "+-&|!(){}[]^\"~*?:\\/,;".contains(c) { ' ' } else { c }).collect(); s.split_whitespace().collect::<Vec<_>>().join(" ") }
+/// Whether what was found is by the people in this line, or some of them.
+fn by(v: &Value, line: &str) -> bool {
+    let all: Vec<&Value> = v["artist-credit"].as_array().into_iter().flatten().collect(); let whole: String = all.iter().map(|a| format!("{}{}", a["name"].as_str().unwrap_or(""), a["joinphrase"].as_str().unwrap_or(""))).collect();
+    fold(&whole) == fold(line) || all.iter().flat_map(|a| [a["name"].as_str(), a["artist"]["name"].as_str()]).flatten().any(|n| { let n = fold(n); !n.is_empty() && made_by(line, &n) })
+}
+/// The numbers of what goes by this name, exact names before those that only differ in what stands in brackets.
+fn pick<'a>(all: impl Iterator<Item = (&'a str, &'a str)>, name: &str) -> Vec<String> {
+    let (full, short) = (fold(name), fold(core(name))); let mut v: Vec<(u8, String)> = all.filter(|x| number(x.1)).filter_map(|(t, id)| { let f = fold(t); Some((if f == full { 0 } else if f == short { 1 } else if fold(core(t)) == short { 2 } else { return None }, id.to_owned())) }).collect();
+    v.sort_by_key(|x| x.0); v.into_iter().map(|x| x.1).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io::{BufRead, BufReader}, net::{TcpListener, TcpStream}, sync::Mutex};
+
+    fn playing(title: &str, artist: &str, album: &str) -> Playing { Playing { title: title.into(), artist: artist.into(), album: album.into(), began: 1_700_000_000_000, secs: 200.0, ..Default::default() } }
+    fn read(s: &mut impl Read) -> Option<(u32, Value)> { let mut h = [0; 8]; s.read_exact(&mut h).ok()?; let mut b = vec![0; u32::from_le_bytes(h[4..].try_into().unwrap()) as usize]; s.read_exact(&mut b).ok()?; Some((u32::from_le_bytes(h[..4].try_into().unwrap()), serde_json::from_slice(&b).unwrap())) }
+    fn write(s: &mut impl Write, op: u32, v: Value) { let b = v.to_string(); let mut f = op.to_le_bytes().to_vec(); f.extend((b.len() as u32).to_le_bytes()); f.extend(b.as_bytes()); s.write_all(&f).unwrap(); s.flush().unwrap() }
+    /// The other end: takes the greeting, checks that anyone is there, and passes on what it is told to show.
+    fn discord(mut s: impl Read + Write, out: Sender<Value>) {
+        let (op, hello) = read(&mut s).unwrap(); assert_eq!((op, hello), (0, json!({ "v": 1, "client_id": "42" }))); write(&mut s, 1, json!({ "cmd": "DISPATCH", "evt": "READY", "nonce": null }));
+        while let Some((op, v)) = read(&mut s) {
+            assert_eq!((op, &v["cmd"], &v["args"]["pid"]), (1, &json!("SET_ACTIVITY"), &json!(std::process::id()))); write(&mut s, 3, json!({ "hm": 1 })); assert_eq!(read(&mut s).unwrap(), (4, json!({ "hm": 1 })));
+            write(&mut s, 1, json!({ "cmd": "SET_ACTIVITY", "evt": null, "nonce": v["nonce"] })); let _ = out.send(v["args"]["activity"].clone());
+        }
+        let _ = out.send(json!("gone"));
+    }
+
+    #[test]
+    fn a_song_looks_right() {
+        let v = activity(&playing("Lemon", "米津玄師", "STRAY SHEEP"), Some("https://x/front-500"), false);
+        assert_eq!(v, json!({ "type": 2, "status_display_type": 2, "details": "Lemon", "state": "米津玄師", "assets": { "large_image": "https://x/front-500", "large_text": "STRAY SHEEP" }, "timestamps": { "start": 1_700_000_000_000i64, "end": 1_700_000_200_000i64 } }));
+        let v = activity(&Playing { title: "Night Station".into(), album: "Night Station".into(), radio: true, ..Default::default() }, None, true); assert_eq!((&v["state"], &v["assets"]["large_image"], &v["timestamps"], &v["status_display_type"]), (&json!("Radio"), &json!(ICON), &Value::Null, &Value::Null));
+        // Too short and too long for Discord, also for letters that count twice there.
+        assert_eq!(text("7").unwrap().encode_utf16().count(), 2); assert_eq!(text("  "), None); for s in ["é".repeat(300), "🎵".repeat(300)] { let t = text(&s).unwrap(); assert!(t.encode_utf16().count() <= 128 && t.ends_with('…')) } assert_eq!(text(&"a".repeat(128)).unwrap().len(), 128);
+    }
+    #[test]
+    fn moving_along_is_no_news_and_jumping_is() {
+        let a = playing("A", "B", "C"); let at = |ms: i64| Playing { began: a.began + ms, ..a.clone() }; assert!(a.like(&at(900)) && a.like(&at(-900)) && !a.like(&at(5000)) && !a.like(&at(-a.began)) && !a.like(&playing("A2", "B", "C")));
+    }
+    #[test]
+    fn it_tells_discord_and_takes_it_back() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap(); let at = l.local_addr().unwrap(); let (out, seen) = unbounded(); std::thread::spawn(move || for s in l.incoming() { let out = out.clone(); discord(s.unwrap(), out) });
+        let (tx, rx) = unbounded(); let states = Arc::new(Mutex::new(vec![])); let s2 = states.clone(); let t = std::thread::spawn(move || serve(rx, move |l| s2.lock().unwrap().push(l), move || TcpStream::connect(at).ok().map(|s| Box::new(s) as Line), "42".into()));
+        let next = || seen.recv_timeout(Duration::from_secs(9)).unwrap(); assert_eq!(next(), Value::Null);
+        // Nobody to name, so there is no cover to look for. Of songs that were skipped, only the last is told.
+        for i in 0..5 { tx.send(Some(playing(&format!("Song {i}"), "", ""))).unwrap() } assert_eq!(next()["details"], "Song 4"); tx.send(None).unwrap(); assert_eq!(next(), Value::Null);
+        tx.send(Some(playing("Last", "", ""))).unwrap(); assert_eq!(next()["details"], "Last"); drop(tx); assert_eq!(next(), Value::Null); assert_eq!(next(), "gone"); t.join().unwrap(); assert_eq!(*states.lock().unwrap(), [Link::Open]);
+    }
+    #[test]
+    fn being_turned_away_is_noticed() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap(); let at = l.local_addr().unwrap(); std::thread::spawn(move || { let mut s = l.accept().unwrap().0; read(&mut s).unwrap(); write(&mut s, 2, json!({ "code": 4000, "message": "Invalid Client ID" })) });
+        let mut w: Line = Box::new(TcpStream::connect(at).unwrap()); assert_eq!(greet(&mut w, "42").unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn the_pipe_on_windows_works() {
+        use std::os::windows::io::{FromRawHandle, RawHandle};
+        #[link(name = "kernel32")]
+        unsafe extern "system" { fn CreateNamedPipeW(name: *const u16, open: u32, mode: u32, most: u32, out: u32, inn: u32, wait: u32, sec: *const std::ffi::c_void) -> RawHandle; fn ConnectNamedPipe(h: RawHandle, o: *mut std::ffi::c_void) -> i32; }
+        let name: Vec<u16> = "\\\\.\\pipe\\discord-ipc-7\0".encode_utf16().collect(); let h = unsafe { CreateNamedPipeW(name.as_ptr(), 3, 0, 1, 65536, 65536, 0, std::ptr::null()) }; assert!(h as isize != -1); let h = h as usize; let (out, seen) = unbounded();
+        std::thread::spawn(move || { unsafe { ConnectNamedPipe(h as RawHandle, std::ptr::null_mut()) }; discord(unsafe { std::fs::File::from_raw_handle(h as RawHandle) }, out) });
+        let mut w = connect().expect("the pipe"); greet(&mut w, "42").unwrap(); assert!(show(&mut w, &activity(&playing("Lemon", "", ""), None, false), 1).unwrap()); assert_eq!(seen.recv_timeout(Duration::from_secs(5)).unwrap()["details"], "Lemon"); drop(w); assert_eq!(seen.recv_timeout(Duration::from_secs(5)).unwrap(), "gone");
+    }
+
+    /// A pretend MusicBrainz and archive in one. It is busy the first time, as the real one often is.
+    fn library(answers: Vec<(&'static str, Value)>, covers: Vec<&'static str>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap(); let at = format!("http://{}", l.local_addr().unwrap()); let log = Arc::new(Mutex::new(vec![])); let seen = log.clone();
+        std::thread::spawn(move || for (i, s) in l.incoming().enumerate() {
+            let mut s = s.unwrap(); let mut r = BufReader::new(s.try_clone().unwrap()); let mut first = String::new(); r.read_line(&mut first).unwrap(); let mut agent = String::new(); loop { let mut h = String::new(); r.read_line(&mut h).unwrap(); if h.to_lowercase().starts_with("user-agent:") { agent = h.clone() } if h.trim().is_empty() { break } } assert!(agent.contains("https://github.com/luxenux/nyckel"));
+            let path = first.split(' ').nth(1).unwrap().to_owned(); seen.lock().unwrap().push(path.clone()); let (code, body) = if i == 0 { (503, "{}".into()) } else if path.starts_with("/ws/2/") { (200, answers.iter().find(|a| path.contains(a.0)).map_or("{}".into(), |a| a.1.to_string())) } else if covers.iter().any(|c| path.contains(c)) { (307, String::new()) } else { (404, String::new()) };
+            let _ = write!(s, "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nLocation: http://127.0.0.1:1/never\r\nConnection: close\r\n\r\n{body}", body.len());
+        }); (at, log)
+    }
+    const A: &str = "aaaaaaaa-0000-0000-0000-000000000001"; const B: &str = "bbbbbbbb-0000-0000-0000-000000000002"; const C: &str = "cccccccc-0000-0000-0000-000000000003";
+    #[test]
+    fn covers_are_of_the_right_album() {
+        let who = |n: &str| json!([{ "name": n, "artist": { "name": n } }]);
+        let groups = json!({ "release-groups": [{ "id": C, "title": "Discovery", "artist-credit": who("Somebody Else") }, { "id": B, "title": "Discovery (Live)", "artist-credit": who("Daft Punk") }, { "id": A, "title": "Discovery", "artist-credit": who("Daft Punk") }] });
+        let songs = json!({ "recordings": [{ "title": "Gin & Juice", "artist-credit": who("Snoop Dogg"), "releases": [{ "release-group": { "id": B, "secondary-types": ["Compilation"] } }, { "release-group": { "id": A } }] }] });
+        let (at, log) = library(vec![("/release-group", groups), ("/recording", songs)], vec![A, B, C]); let mut c = Covers::at(&at, &at, json!({}), Duration::ZERO); let of = |id: &str| Some(Some(format!("{at}/release-group/{id}/front-500")));
+        // The exact name by the right people, the first refusal notwithstanding.
+        assert_eq!(c.search(&playing("One More Time", "Daft Punk", "Discovery")), of(A)); assert!(log.lock().unwrap()[0].starts_with("/ws/2/release-group?fmt=json&limit=10&query=releasegroup%3A%22Discovery%22%20AND%20artist%3A%28daft%20punk%29"));
+        // Not on any album it knows by that name, but the song is on one. Compilations come last.
+        assert_eq!(c.search(&playing("Gin and Juice (Remastered)", "Snoop Dogg, Daz", "My Mix")), of(A));
+        // A number from the server settles it without asking around.
+        let n = log.lock().unwrap().len(); assert_eq!(c.search(&Playing { mbid: C.into(), ..playing("x", "y", "z") }), Some(Some(format!("{at}/release/{C}/front-500")))); assert_eq!(log.lock().unwrap().len(), n + 1); assert!(!number("../../../../../../../../etc/passwd-0000"));
+        assert_eq!(c.search(&playing("Nothing", "Nobody", "Nowhere")), Some(None)); assert_eq!(Covers::at("http://127.0.0.1:1", "http://127.0.0.1:1", json!({}), Duration::ZERO).search(&playing("x", "y", "z")), None);
+    }
+    #[test]
+    fn names_with_signs_in_them_are_safe_to_ask_for() { assert_eq!(loose("Earth, Wind & Fire AND (AC/DC) + \"x\""), "earth wind fire and ac dc x"); assert_eq!(quoted("a \"b\" \\"), "a \\\"b\\\" \\\\"); }
+}

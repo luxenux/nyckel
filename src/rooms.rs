@@ -1,5 +1,5 @@
 //! Genres, radio and settings.
-use crate::{api::Station, app::*, color::alpha, covers::Size, eq, motion::*, overlay::{Dialog, Thing}, store::{Level, Tone}, update::{State, VERSION}, widgets::*};
+use crate::{api::Station, app::*, color::alpha, covers::Size, discord::{self, Link}, eq, motion::*, overlay::{Dialog, Thing}, store::{Level, Tone}, update::{State, VERSION}, widgets::*};
 use egui::*;
 
 /// The keyboard, as shown in settings.
@@ -73,6 +73,12 @@ impl App {
         let r = self.setting(ui, v, &mut y, "Look up lyrics online", "Fills in what your server doesn't have, word by word where possible. lrclib.net sees the artist, title, album and length of the songs you play.", x1); if self.toggle_at(ui, v, "Look up lyrics online", r, self.cfg.online) { let on = !self.cfg.online; self.go_online(on) }
         let r = self.setting(ui, v, &mut y, "Translations", "Shows a translation or pronunciation under each line when the lyrics include one.", x1); if self.toggle_at(ui, v, "Translations", r, self.cfg.gloss) { self.cfg.gloss = !self.cfg.gloss; self.cfg.save() }
         let r = self.setting(ui, v, &mut y, "Timing", "Wireless speakers play a little late. Move the slider left if the words run ahead of the music.", x1); let n = self.cfg.nudge; let said = if n.abs() < 0.03 { "In time".to_owned() } else { format!("{:.2} seconds {}", n.abs(), if n > 0.0 { "earlier" } else { "later" }) }; if let Some(k) = self.slide_at(ui, v, "Lyrics timing", &said, r, n / 2.0 + 0.5) { self.cfg.nudge = ((k - 0.5) * 2.0 / 0.05).round() * 0.05 }
+
+        if discord::known() {
+            self.section(ui, v, &mut y, "Discord"); let name = "Show what you're playing";
+            let r = self.setting(ui, v, &mut y, name, "Puts the song, artist, album, cover and progress on your Discord profile. Nyckel collects nothing: it tells the Discord app on this computer, and who sees it is between you and Discord. Covers are looked up on MusicBrainz and the Cover Art Archive, which see the artist, album and song.", x1); if self.toggle_at(ui, v, name, r, self.cfg.discord) { self.cfg.discord = !self.cfg.discord; self.cfg.save() }
+            let (s, note) = match self.discord.link() { Link::Off => ("", ""), Link::Open => ("Connected to Discord", "Who can see it is up to the activity settings in Discord."), Link::Closed => ("Discord isn't open", "Nyckel connects by itself once the Discord app is running on this computer."), Link::Refused => ("Discord turned Nyckel away", "Nyckel tries again in a few minutes. A newer version may be needed.") }; if !s.is_empty() { self.setting(ui, v, &mut y, s, note, x1); }
+        }
 
         self.section(ui, v, &mut y, "Your year in music");
         let r = self.setting(ui, v, &mut y, "Listening notes", "Writes down what you play and when, on this computer only. Your year in music is made from these notes and from the play counts on your server.", x1); if self.toggle_at(ui, v, "Listening notes", r, self.cfg.diary) { self.cfg.diary = !self.cfg.diary; self.cfg.save(); self.date() }

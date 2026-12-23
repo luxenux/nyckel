@@ -7,6 +7,7 @@ mod capture;
 mod color;
 mod covers;
 mod diary;
+mod discord;
 mod eq;
 mod find;
 mod gl;

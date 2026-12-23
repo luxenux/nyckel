@@ -95,6 +95,9 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 - Search that answers as you type, puts songs first and forgives typos. Press Enter to go through everything it found
 - With [Octo-Fiesta](https://github.com/V1ck3s/octo-fiesta) in front of your Navidrome or Subsonic server, search also finds songs you don't have yet. A small cloud marks them. Searching never downloads anything. Playing one downloads that song, and Nyckel only moves on by itself to songs that are already in your library
 
+**Discord**
+- Shows what you're playing on your Discord profile: the song, artist, album, cover and progress. It's off until you turn it on under **Settings, Discord**
+
 **Your year in music**
 - In December and January, Home invites you to look back: how long you listened, and your artists, songs, albums and genres of the year
 - Every part plays one of your top songs of the year. The sound button turns that off, and your own music comes back when you close it
@@ -109,10 +112,12 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 
 ## Privacy
 
-Nyckel has no tracking, no ads and no account of its own. Your music, your searches and what you play stay between you and your server. Internet radio comes straight from the stations you add. Nyckel contacts two other places, and you can turn both off in Settings:
+Nyckel has no tracking, no ads and no account of its own, and its makers collect nothing. Your music, your searches and what you play stay between you and your server, unless you turn on lyrics or Discord below. Internet radio comes straight from the stations you add. Nyckel contacts these other places, and you can turn all of them off in Settings:
 
 - **GitHub, for new versions.** It asks when it starts and once a day while it stays open. GitHub sees your internet address and the version you have, as it would if you visited the download page. This is on to begin with.
 - **[lrclib.net](https://lrclib.net), for missing lyrics.** It gets the artist, title, album and length of the songs you play. This is off until you turn it on.
+- **Discord, to show what you're playing.** Nyckel gives the Discord app on your computer the song, artist, album, a link to the cover and how far along you are. Discord puts that on your profile. What it does with it, and who can see it, is between you and Discord. Nothing is shown while the music is paused. This is off until you turn it on.
+- **[MusicBrainz](https://musicbrainz.org) and the [Cover Art Archive](https://coverartarchive.org), for the covers on Discord.** Discord needs a public picture, and a link to a cover on your own server would give away your sign-in. So Nyckel looks for the same cover there, and those two see the artist, album and title of what you play. This only happens while the Discord switch is on and Discord is open.
 
 For your year in music, Nyckel writes down which songs you play and when. That stays in the settings folder on your computer. You can turn it off or delete it under **Settings, Your year in music**.
 

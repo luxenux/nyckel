@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 const TICKS: f64 = 10_000_000.0;
-const ALBUM: &str = "fields=Genres,DateCreated,ChildCount,CumulativeRunTimeTicks";
+const ALBUM: &str = "fields=Genres,DateCreated,ChildCount,CumulativeRunTimeTicks,ProviderIds";
 const SONG: &str = "fields=Genres,MediaSources";
 
 pub fn identity(a: &Api) -> String {
@@ -32,7 +32,7 @@ fn first(v: &Value, k: &str) -> (String, String) { list(v, k).next().map(|x| (s(
 fn ticks(v: &Value) -> f64 { v.as_f64().unwrap_or(0.0) / TICKS }
 fn album(v: &Value) -> Arc<Album> {
     let (aid, an) = { let x = first(v, "AlbumArtists"); if x.0.is_empty() { first(v, "ArtistItems") } else { x } }; let id = s(v, "Id"); let secs = ticks(&v["CumulativeRunTimeTicks"]).max(ticks(&v["RunTimeTicks"]));
-    Arc::new(Album { name: s(v, "Name"), artist: if an.is_empty() { s(v, "AlbumArtist") } else { an }, artist_id: aid, cover: if v["ImageTags"]["Primary"].is_string() { id.clone() } else { String::new() }, year: n(v, "ProductionYear"), songs: n(v, "ChildCount").max(n(v, "SongCount")), secs: secs as u32, created: s(v, "DateCreated"), genres: list(v, "Genres").filter_map(|g| g.as_str().map(str::to_owned)).collect(), starred: v["UserData"]["IsFavorite"] == true, rating: 0, id })
+    Arc::new(Album { mbid: s(&v["ProviderIds"], "MusicBrainzAlbum"), name: s(v, "Name"), artist: if an.is_empty() { s(v, "AlbumArtist") } else { an }, artist_id: aid, cover: if v["ImageTags"]["Primary"].is_string() { id.clone() } else { String::new() }, year: n(v, "ProductionYear"), songs: n(v, "ChildCount").max(n(v, "SongCount")), secs: secs as u32, created: s(v, "DateCreated"), genres: list(v, "Genres").filter_map(|g| g.as_str().map(str::to_owned)).collect(), starred: v["UserData"]["IsFavorite"] == true, rating: 0, id })
 }
 fn song(v: &Value) -> Arc<Song> {
     let id = s(v, "Id"); let aid = s(v, "AlbumId"); let artist = list(v, "Artists").filter_map(Value::as_str).collect::<Vec<_>>().join(", "); let by = { let x = first(v, "ArtistItems"); if x.0.is_empty() { first(v, "AlbumArtists") } else { x } }; let g = |k: &str| v[k].as_f64().unwrap_or(0.0) as f32;

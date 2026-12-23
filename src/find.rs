@@ -32,7 +32,7 @@ pub fn fold(s: &str) -> String {
     out
 }
 /// A name without what is only said about it: "Song (feat. Somebody)" and "Song - 2011 Remaster" are "Song".
-fn core(name: &str) -> &str {
+pub fn core(name: &str) -> &str {
     let low = name.to_ascii_lowercase();
     let cut = [" (", " [", " - ", " feat. ", " feat ", " ft. "].iter().filter_map(|m| low.find(m)).filter(|&i| i > 0).min();
     cut.map_or(name, |i| &name[..i])
@@ -98,7 +98,7 @@ impl Taste {
     fn artist(&self, a: &Artist) -> u32 { let t = self.fit(&a.name); if t < 56 { 0 } else if t >= 96 && fold(&a.name) == self.star { 101 } else { t - if a.albums == 0 { 20 } else { 4 } } }
 }
 /// Whether an artist line names somebody, alone or among others.
-fn made_by(line: &str, who: &str) -> bool { fold(line) == who || line.split([',', ';', '/', '&', '•']).flat_map(|p| p.split(" feat. ")).any(|p| fold(p) == who) }
+pub fn made_by(line: &str, who: &str) -> bool { fold(line) == who || line.split([',', ';', '/', '&', '•']).flat_map(|p| p.split(" feat. ")).any(|p| fold(p) == who) }
 /// Octo-Fiesta lists playlists among the albums.
 fn playlist(a: &Album) -> bool { a.genres.len() == 1 && a.genres[0] == "Playlist" }
 
