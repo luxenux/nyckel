@@ -2,11 +2,9 @@ Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers.
 
 ## What's new
 
-- Hi again! The words finally keep up with the singer :) Some songs raced ahead or drifted off, and "Angelseek" by Ado was the worst of them. I now compare every version of the lyrics I can find and go with the timing they agree on. If nobody got it right, you get the words without the rush.
-- Jumping around in a song keeps the lyrics in time too, also in MP3 files that used to land somewhere else than the clock said.
-- Say hello to Smart DJ. When your queue runs out, it picks songs from your library that go well with what you just heard, so the music doesn't have to stop. It never downloads anything. Not in the mood? Switch it off at the top of the queue or in Settings.
-- Press Play on an album or EP and you get all of it. If you use Octo-Fiesta and some songs aren't in your library yet, they arrive one by one while you listen. If one can't be found, I skip it and carry on.
-- Shuffle and repeat now sit right in the player bar, where your mouse already is.
+- Search keeps up with you now. When your server needs a moment, the words you typed along the way no longer hold up the one you're really after.
+- Your server gets fewer half-typed searches while it's busy, so it has some room to breathe :)
+- Smart DJ looks for the next songs quietly in the background, without making anything else wait.
 
 ## Installation
 
