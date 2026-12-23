@@ -255,6 +255,7 @@ procedure CurPageChanged(Page: Integer);
 var I: Integer; O: Boolean;
 begin
   if not Moulded or InPassing(Page) then Exit; O := Ours(Page);
+  if Page = wpWelcome then Choosing := False; { also for who looked at "Where to?" and went back }
   WizardForm.OuterNotebook.Visible := not O; Aside(WizardForm.NextButton, O); Aside(WizardForm.BackButton, O); Aside(WizardForm.CancelButton, O);
   for I := 0 to GetArrayLength(Shown) - 1 do Shown[I].Visible := O and (ShownOn[I] = Page);
   if O and (Page = wpInstalling) then for I := 0 to 2 do Bars[I].Visible := False;
