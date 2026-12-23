@@ -2,7 +2,7 @@
 <h1 align="center">Nyckel</h1>
 <p align="center">A music player for the songs on your own server.<br>Written in Rust for Linux, Windows and macOS.</p>
 
-https://github.com/user-attachments/assets/b8bf3494-8762-4d9e-a671-e966f5a6a141
+https://github.com/user-attachments/assets/6a2ac695-0b9d-4760-8bf9-732bc2d293f4
 
 Nyckel plays music from [Navidrome](https://www.navidrome.org), [Jellyfin](https://jellyfin.org) and other servers that speak Subsonic. It is one small native program with no browser inside. The name comes from the *nyckelharpa*, a Swedish fiddle played with keys.
 
