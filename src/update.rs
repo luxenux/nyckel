@@ -76,7 +76,7 @@ fn run(c: &mut Command) -> R<()> {
     let o = c.stdin(std::process::Stdio::null()).output().map_err(|e| format!("{} didn't start: {e}", c.get_program().to_string_lossy()))?; if o.status.success() { return Ok(()) }
     let said = |b: &[u8]| String::from_utf8_lossy(b).lines().rev().map(str::trim).find(|l| !l.is_empty()).map(str::to_owned); Err(said(&o.stderr).or_else(|| said(&o.stdout)).unwrap_or_else(|| format!("{} stopped with {}", c.get_program().to_string_lossy(), o.status)))
 }
-fn disk(e: std::io::Error) -> String { format!("Couldn't write the new version: {e}") }
+fn disk(e: std::io::Error) -> String { format!("I couldn't write the new version: {e}") }
 /// Moves a running Windows program out of the way. It can't be overwritten while it runs, but it can be renamed.
 fn aside(exe: &Path) -> R<PathBuf> { let t = SystemTime::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()); let old = exe.with_extension(format!("old-{t}.exe")); fs::rename(exe, &old).map_err(disk)?; Ok(old) }
 /// Puts `new` where `at` is, in one step, so there is never half a program.
@@ -105,7 +105,7 @@ impl Job {
         let agent = ureq::Agent::config_builder().tls_config(tls).https_only(base.starts_with("https://")).timeout_connect(Some(Duration::from_secs(10))).timeout_recv_response(Some(Duration::from_secs(20))).timeout_recv_body(Some(Duration::from_secs(900))).user_agent(concat!("Nyckel/", env!("CARGO_PKG_VERSION"))).build().new_agent();
         Job { base, agent, how, have: VERSION.into(), dir, set: Box::new(set) }
     }
-    fn trouble(e: ureq::Error) -> String { match e { ureq::Error::StatusCode(c) => format!("GitHub answered with error {c}."), _ => "Couldn't reach GitHub.".into() } }
+    fn trouble(e: ureq::Error) -> String { match e { ureq::Error::StatusCode(c) => format!("GitHub answered with error {c}."), _ => "I can't reach GitHub right now.".into() } }
     /// GitHub's "latest release" address leads to that release's own page, whose address holds the version.
     fn latest(&self) -> R<String> {
         let mut at = format!("{}/releases/latest", self.base);
@@ -119,7 +119,7 @@ impl Job {
     /// Downloads this system's file and checks it. It comes with a hold on it: as long as that lasts, Windows lets nobody
     /// change the file, so what gets installed is what was checked.
     fn fetch(&self, version: &str) -> R<(PathBuf, fs::File)> {
-        let name = self.how.file().ok_or("This copy can't replace itself.")?; let sums = self.sums(version)?; let want = sum(&sums, &name).ok_or("This version isn't out for your system yet.")?;
+        let name = self.how.file().ok_or("I can't swap this copy myself.")?; let sums = self.sums(version)?; let want = sum(&sums, &name).ok_or("This version isn't out for your system yet.")?;
         fs::create_dir_all(&self.dir).map_err(disk)?; let to = self.dir.join(&name); let mut f = fs::File::create(&to).map_err(disk)?; let mut r = self.get(version, &name)?; let mut body = r.body_mut().with_config().limit(256 << 20).reader(); let mut b = vec![0u8; 1 << 16];
         loop { let n = body.read(&mut b).map_err(|_| "The download was cut off.".to_string())?; if n == 0 { break } f.write_all(&b[..n]).map_err(disk)? } f.sync_all().map_err(disk)?; drop(f);
         let mut o = fs::File::options(); o.read(true); #[cfg(windows)] { use std::os::windows::fs::OpenOptionsExt; o.share_mode(1); } let mut f = o.open(&to).map_err(disk)?; let mut hash = Sha256::new(); loop { let n = f.read(&mut b).map_err(disk)?; if n == 0 { break } hash.update(&b[..n]) }
@@ -147,7 +147,7 @@ impl Job {
                 let refused = std::cell::Cell::new(false); let r = c.stdin(std::process::Stdio::null()).output().map_err(|e| format!("Couldn't ask for your password: {e}")).and_then(|o| { refused.set(o.status.code() == Some(126) && !root()); if o.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&o.stderr).lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("The package manager stopped.").trim().to_owned()) } });
                 if refused.get() { return Ok(false) } r?
             }
-            How::Hand => return Err("This copy can't replace itself.".into()),
+            How::Hand => return Err("I can't swap this copy myself.".into()),
         } Ok(true)
     }
     fn look(&mut self) { (self.set)(State::Looking); match self.find() { Err(e) => { eprintln!("could not look for updates: {e}"); (self.set)(State::Failed(None, e)) } Ok(None) => (self.set)(if self.have == VERSION { State::Current } else { State::Ready(self.have.clone()) }), Ok(Some(v)) if self.how.quiet() => self.install(v), Ok(Some(v)) => (self.set)(State::Offer(v)) } }
@@ -244,5 +244,5 @@ mod tests {
     #[test]
     fn stays_put_otherwise() { for (tag, v, other) in [("same", VERSION, false), ("older", "0.0.1", false), ("elsewhere", "99.0.0", true)] { assert_eq!(trial(tag, v, false, other), (State::Current, b"old".to_vec(), State::Current), "{tag}") } }
     #[test]
-    fn says_when_github_is_away() { let last = Arc::new(Mutex::new(State::Idle)); let l = last.clone(); Job::from("http://127.0.0.1:9".into(), How::Hand, env::temp_dir().join("nyckel-none"), move |s| *l.lock().unwrap() = s).look(); assert_eq!(*last.lock().unwrap(), State::Failed(None, "Couldn't reach GitHub.".into())); }
+    fn says_when_github_is_away() { let last = Arc::new(Mutex::new(State::Idle)); let l = last.clone(); Job::from("http://127.0.0.1:9".into(), How::Hand, env::temp_dir().join("nyckel-none"), move |s| *l.lock().unwrap() = s).look(); assert_eq!(*last.lock().unwrap(), State::Failed(None, "I can't reach GitHub right now.".into())); }
 }

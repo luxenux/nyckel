@@ -16,16 +16,16 @@ pub fn identity(a: &Api) -> String {
 fn call(a: &Api, method: &str, path: &str, body: Option<Value>) -> R<Value> {
     let post = method == "POST"; let b = body.map(|b| b.to_string()).or(post.then(String::new)); let head: &[(&str, &str)] = if post { &[("Content-Type", "application/json")] } else { &[] };
     let b = a.send(method, &format!("{}{path}", a.server.base), head, b)?.body_mut().with_config().limit(256 << 20).read_to_vec().map_err(friendly)?;
-    if b.is_empty() { return Ok(Value::Null) } serde_json::from_slice(&b).map_err(|_| "That address answered, but not like a Jellyfin server.".into())
+    if b.is_empty() { return Ok(Value::Null) } serde_json::from_slice(&b).map_err(|_| "Somebody answered there, but not like a Jellyfin server.".into())
 }
 fn get(a: &Api, path: &str) -> R<Value> { call(a, "GET", path, None) }
 fn items(a: &Api, args: &str) -> R<Value> { get(a, &format!("/Items?userId={}&recursive=true&enableTotalRecordCount=false&{args}", enc(&a.server.uid))) }
 fn songs_of(v: R<Value>) -> R<Vec<Arc<Song>>> { Ok(list(&v?, "Items").filter(|v| v["Type"].as_str().is_none_or(|t| t == "Audio")).map(song).collect()) }
 
 pub fn sign_in(a: &mut Api, pass: &str) -> R<()> {
-    let v = call(a, "POST", "/Users/AuthenticateByName", Some(json!({ "Username": a.server.user, "Pw": pass }))).map_err(|e| if e.starts_with("Your sign-in") { "Wrong username or password.".into() } else { e })?;
+    let v = call(a, "POST", "/Users/AuthenticateByName", Some(json!({ "Username": a.server.user, "Pw": pass }))).map_err(|e| if e.starts_with("Your sign-in") { crate::api::WRONG.into() } else { e })?;
     a.server.token = s(&v, "AccessToken"); a.server.uid = s(&v["User"], "Id"); let name = s(&v["User"], "Name"); if !name.is_empty() { a.server.user = name }
-    if a.server.token.is_empty() || a.server.uid.is_empty() { return Err("The server didn't accept the sign-in.".into()) } Ok(())
+    if a.server.token.is_empty() || a.server.uid.is_empty() { return Err("Your server didn't accept the sign-in.".into()) } Ok(())
 }
 
 fn first(v: &Value, k: &str) -> (String, String) { list(v, k).next().map(|x| (s(x, "Id"), s(x, "Name"))).unwrap_or_default() }

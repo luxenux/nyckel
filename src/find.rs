@@ -293,7 +293,7 @@ impl App {
         if n == 0 {
             if enter { self.search_all() } else if typed {
                 let status = match &self.search.result {
-                    Some(Ok(_)) if current => "Nothing found. Check the spelling, or try fewer words.",
+                    Some(Ok(_)) if current => "Hmm, I couldn't find that. Maybe a typo? Fewer words can help too.",
                     Some(Err(e)) => e,
                     _ => "Searching…",
                 };
@@ -411,16 +411,16 @@ impl App {
         if n == 0 {
             let at = pos2(v.r.left(), TOP + 6.0 - sy);
             if let Some(why) = &error {
-                text(&v.p, at, Align2::LEFT_TOP, "The search didn't work", 34.0, 820.0, th.text);
+                text(&v.p, at, Align2::LEFT_TOP, "That search didn't work", 34.0, 820.0, th.text);
                 text(&v.p, at + vec2(0.0, 48.0), Align2::LEFT_TOP, why, 16.0, 430.0, th.text2);
                 announce(ui, Id::unique("found-trouble"), Rect::from_min_size(at, vec2(600.0, 70.0)), why, true);
                 if pill_btn(ui, &v.p, &mut self.m, &th, Id::unique("found-retry"), at + vec2(0.0, 90.0), "", "Try again", true, v.live).0.click { self.hunt(q) }
             } else if busy {
                 for i in 0..6 { let c = pos2(v.r.left(), TOP + (i as f32 + 0.5) * 64.0 - sy); mould(&v.p, &th, Rect::from_center_size(c + vec2(22.0, 0.0), Vec2::splat(44.0)), 9.0, -0.6, 3.0); mould(&v.p, &th, Rect::from_min_size(c + vec2(62.0, -7.0), vec2(170.0 + (i * 53 % 160) as f32, 14.0)), 7.0, -0.6, 2.5) }
             } else {
-                let what = if ns == [0; 3] { "Nothing found" } else { ["No songs found", "No albums found", "No artists found"][tab] };
+                let what = if ns == [0; 3] { "Hmm, nothing here" } else { ["No songs found", "No albums found", "No artists found"][tab] };
                 text(&v.p, at, Align2::LEFT_TOP, what, 34.0, 820.0, th.text);
-                text(&v.p, at + vec2(0.0, 48.0), Align2::LEFT_TOP, "Check the spelling, or try fewer words.", 16.0, 430.0, th.text2);
+                text(&v.p, at + vec2(0.0, 48.0), Align2::LEFT_TOP, "Maybe a typo? Fewer words can help too.", 16.0, 430.0, th.text2);
                 if !v.old { announce(ui, Id::unique("found-none"), Rect::from_min_size(at, vec2(400.0, 70.0)), what, false) }
             }
         }
@@ -457,9 +457,9 @@ impl App {
     /// Says once, to people who only search their own library, that there is a way to search beyond it.
     fn suggest(&mut self, ui: &Ui, v: &View, at: Pos2) {
         let e = self.m.enter(v.since, 6); let th = self.th; let mut p = v.p.clone(); p.multiply_opacity(e); let r = Rect::from_min_size(at + vec2(0.0, (1.0 - e) * 26.0), vec2(v.r.width() + 12.0, 104.0)); mould(&p, &th, r, 34.0, 0.9, 9.0);
-        let x = r.left() + 32.0; let c = pos2(r.right() - 40.0, r.center().y); let w = pill_w(&p, "", "About Octo-Fiesta", 48.0); let room = c.x - 60.0 - w - x; let why = "Octo-Fiesta adds a streaming catalogue to this search.";
-        let head = text_in(&p, pos2(x, r.center().y - 13.0), Align2::LEFT_CENTER, "Looking for a song you don't have?", 21.0, 760.0, th.text, room); text_in(&p, pos2(x, r.center().y + 15.0), Align2::LEFT_CENTER, why, 15.0, 440.0, th.text2, room);
-        if !v.old { say(ui, Id::unique("octo"), head, Role::Heading, &format!("Looking for a song you don't have? {why}")) }
+        let x = r.left() + 32.0; let c = pos2(r.right() - 40.0, r.center().y); let w = pill_w(&p, "", "About Octo-Fiesta", 48.0); let room = c.x - 60.0 - w - x; let why = "Octo-Fiesta brings a whole streaming catalogue to this search.";
+        let head = text_in(&p, pos2(x, r.center().y - 13.0), Align2::LEFT_CENTER, "Is there a song you're missing?", 21.0, 760.0, th.text, room); text_in(&p, pos2(x, r.center().y + 15.0), Align2::LEFT_CENTER, why, 15.0, 440.0, th.text2, room);
+        if !v.old { say(ui, Id::unique("octo"), head, Role::Heading, &format!("Is there a song you're missing? {why}")) }
         if pill_btn(ui, &p, &mut self.m, &th, Id::unique("octo-go"), pos2(c.x - 30.0 - w, c.y - 24.0), "", "About Octo-Fiesta", true, v.live).0.click { crate::update::browse(OCTO) }
         if round_btn(ui, &p, &mut self.m, &th, Id::unique("octo-x"), "Don't show this again", c, 36.0, ic::X, 15.0, th.text2, 0.0, None, v.live).click { self.cfg.octo = true; self.cfg.save() }
     }

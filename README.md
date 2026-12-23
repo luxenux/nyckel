@@ -4,7 +4,7 @@
 
 https://github.com/user-attachments/assets/6a2ac695-0b9d-4760-8bf9-732bc2d293f4
 
-Nyckel plays music from [Navidrome](https://www.navidrome.org), [Jellyfin](https://jellyfin.org) and other servers that speak Subsonic. It is one small native program with no browser inside. The name comes from the *nyckelharpa*, a Swedish fiddle played with keys.
+Hi there, and welcome :) Nyckel plays music from [Navidrome](https://www.navidrome.org), [Jellyfin](https://jellyfin.org) and other servers that speak Subsonic. It is one small native program with no browser inside. The name comes from the *nyckelharpa*, a Swedish fiddle played with keys.
 
 ## Download
 
@@ -83,17 +83,18 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 - Gapless albums, and crossfade everywhere else
 - A ten-band equalizer with five presets and your own curve
 - Even loudness by song or by album, using ReplayGain
+- Smart DJ keeps the music going when your queue runs out, with songs from your library that go well with what you just heard. Turn it off at the top of the queue or under **Settings, Sound**
 
 **Lyrics**
 - Light up word by word when your files or server have the timing
 - Second singers, backing vocals, translations and pronunciation
-- Can look up missing lyrics online if you turn that on
+- Can look up missing lyrics online if you turn that on, and picks the version whose timing fits
 
 **Your library**
 - Albums, artists, songs, genres, playlists, favourites and star ratings
 - Internet radio, downloads, a sleep timer and several accounts
 - Search that answers as you type, puts songs first and forgives typos. Press Enter to go through everything it found
-- With [Octo-Fiesta](https://github.com/V1ck3s/octo-fiesta) in front of your Navidrome or Subsonic server, search also finds songs you don't have yet. A small cloud marks them. Searching never downloads anything. Playing one downloads that song, a click on its cloud does so without playing it, and **Download to Library** on an album's page gets the whole album. Nyckel only moves on by itself to songs that are already in your library
+- With [Octo-Fiesta](https://github.com/V1ck3s/octo-fiesta) in front of your Navidrome or Subsonic server, search also finds songs you don't have yet. A small cloud marks them. Searching never downloads anything. Playing one downloads that song, a click on its cloud does so without playing it, and **Download to Library** on an album's page gets the whole album. Press Play on an album and its missing songs arrive one by one while you listen. Otherwise Nyckel only moves on by itself to songs that are already in your library
 
 **Discord**
 - Shows what you're playing on your Discord profile: the song, artist, album, cover and progress. It's off until you turn it on under **Settings, Discord**

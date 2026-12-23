@@ -93,7 +93,7 @@ mod sys {
             unsafe { if up { Shell_NotifyIconW(NIM_MODIFY, &d); } else if Shell_NotifyIconW(NIM_ADD, &d) != 0 { d.Anonymous.uVersion = NOTIFYICON_VERSION_4; Shell_NotifyIconW(NIM_SETVERSION, &d); self.has.up.store(true, Relaxed) } }
         }
         fn erase(&self, w: HWND) { if self.has.up.swap(false, Relaxed) { unsafe { Shell_NotifyIconW(NIM_DELETE, &self.data(w, 0)); } } }
-        fn hint(&self, w: HWND) { let mut d = self.data(w, NIF_INFO); d.dwInfoFlags = NIIF_USER; fill(&mut d.szInfoTitle, "Nyckel is still open"); fill(&mut d.szInfo, "Click its icon here to bring it back, or right-click it to quit. Settings has a switch for this."); unsafe { Shell_NotifyIconW(NIM_MODIFY, &d); } }
+        fn hint(&self, w: HWND) { let mut d = self.data(w, NIF_INFO); d.dwInfoFlags = NIIF_USER; fill(&mut d.szInfoTitle, "I'm still here :)"); fill(&mut d.szInfo, "The music keeps playing. Click my icon here to bring me back, or right-click it to quit. Settings has a switch for this."); unsafe { Shell_NotifyIconW(NIM_MODIFY, &d); } }
         fn menu(&self, w: HWND) {
             let mut all = super::menu(&self.told.lock().unwrap().1).map(Some); let mut at = POINT { x: 0, y: 0 };
             let n = unsafe {
@@ -150,8 +150,8 @@ mod sys {
     fn host() -> zbus::Result<bool> { let c = Builder::session()?.method_timeout(Duration::from_secs(5)).build()?; Proxy::new(&c, "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher")?.get_property("IsStatusNotifierHostRegistered") }
     fn tell(tray: bool) -> zbus::Result<()> {
         let c = Builder::session()?.method_timeout(Duration::from_secs(5)).build()?; let more = std::collections::HashMap::from([("desktop-entry", zbus::zvariant::Value::from("nyckel"))]);
-        let how = if tray { "Click its icon in the tray to bring it back, or right-click it to quit. Settings has a switch for this." } else { "Open Nyckel again to bring its window back. Settings has a switch for this." };
-        c.call_method(Some("org.freedesktop.Notifications"), "/org/freedesktop/Notifications", Some("org.freedesktop.Notifications"), "Notify", &("Nyckel", 0u32, "nyckel", "Nyckel is still open", how, Vec::<&str>::new(), more, -1i32)).map(drop)
+        let how = if tray { "The music keeps playing. Click my icon in the tray to bring me back, or right-click it to quit. Settings has a switch for this." } else { "The music keeps playing. Open Nyckel again to bring me back. Settings has a switch for this." };
+        c.call_method(Some("org.freedesktop.Notifications"), "/org/freedesktop/Notifications", Some("org.freedesktop.Notifications"), "Notify", &("Nyckel", 0u32, "nyckel", "I'm still here :)", how, Vec::<&str>::new(), more, -1i32)).map(drop)
     }
     fn run(ctx: Context, ask: Sender<Ask>, has: Arc<Has>, rx: Receiver<Do>) {
         has.can.store(host().unwrap_or(false), Relaxed); let mut item: Option<Handle<Item>> = None;
