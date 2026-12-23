@@ -110,11 +110,14 @@ fn sift(q: &str, f: &mut Found) {
     f.songs.sort_by_cached_key(|s| Reverse(t.song(s))); f.albums.sort_by_cached_key(|a| Reverse(t.album(a))); f.artists.sort_by_cached_key(|a| Reverse(t.artist(a)));
 }
 /// Asks the server, and once more with a single word if it finds nothing: most servers want every word exactly right.
-fn look(a: &Api, q: &str, from: usize, k: usize) -> R<Found> {
+/// Stops asking once nobody `wants` the answer any more.
+fn look(a: &Api, q: &str, from: usize, k: usize, wants: impl Fn() -> bool) -> R<Found> {
+    if !wants() { return Ok(Found::default()) }
     let mut f = a.search(q, from, k)?; let none = |f: &Found| f.songs.is_empty() && f.albums.is_empty() && f.artists.is_empty();
-    if from == 0 && none(&f) {
+    if from == 0 && none(&f) && wants() {
         let mut words: Vec<&str> = q.split_whitespace().collect(); words.sort_by_key(|w| Reverse(w.chars().count()));
         if words.len() > 1 { for w in words.into_iter().take(2).filter(|w| w.chars().count() > 2) {
+            if !wants() { break }
             let mut g = a.search(w, 0, MANY)?; g.more = [false; 3]; let t = Taste::new(q, &g); g.songs.retain(|s| t.song(s) >= 52); g.albums.retain(|a| t.album(a) >= 47); g.artists.retain(|a| t.artist(a) > 0);
             if !none(&g) { f = g; break }
         } }
@@ -150,6 +153,17 @@ pub struct Search { pub open: bool, fresh: bool, q: String, sent: String, typed:
 #[derive(Default)]
 pub struct Hunt { songs: Arc<Vec<Arc<Song>>>, albums: Arc<Vec<Arc<Album>>>, artists: Arc<Vec<Artist>>, next: usize, more: [bool; 3], busy: bool, error: Option<String>, tab: usize }
 
+impl Search {
+    /// How long typing has to rest before the server is asked. Every question it still has makes that longer, so a slow
+    /// server isn't sent each half-typed word.
+    fn rest(&self) -> f64 { 0.12 + 0.25 * (Arc::strong_count(&self.latest) - 1).min(3) as f64 }
+    /// Sends a question, on a thread of its own: older ones that a slow server still works on must not hold it up.
+    /// They keep hold of `latest` until they are through, which is how `rest` knows about them.
+    fn send(&mut self, net: &mut Net, q: String) {
+        self.sent = q.clone(); self.serial += 1; let (serial, latest) = (self.serial, self.latest.clone()); latest.store(serial, Relaxed);
+        net.aside(move |a| Msg::Found(serial, look(a, &q, 0, FEW, || latest.load(Relaxed) == serial)))
+    }
+}
 impl App {
     pub fn open_search(&mut self) {
         let q = if let Page::Found(q) = self.page() { q } else { String::new() };
@@ -183,7 +197,7 @@ impl App {
     }
     fn hunt(&mut self, q: &str) {
         let h = self.lib.hunts.entry(q.to_owned()).or_default(); if h.busy { return } h.busy = true; h.error = None;
-        let (q, from) = (q.to_owned(), h.next); self.net.go(move |a| { let r = look(a, &q, from, MANY); Msg::Hits(q, from, r) })
+        let (q, from) = (q.to_owned(), h.next); self.net.aside(move |a| { let r = look(a, &q, from, MANY, || true); Msg::Hits(q, from, r) })
     }
     pub fn hunted(&mut self, q: String, from: usize, r: R<Found>) {
         let r = r.map(|mut f| { self.meet(&f); if from == 0 { self.recall(&q, &mut f) } f }); let mut sad = None;
@@ -276,11 +290,8 @@ impl App {
             s.sent.clear(); s.sel = None; s.aimed = false;
             if q.is_empty() || matches!(s.result, Some(Err(_))) { s.result = None }
             if q.is_empty() {
-            } else if self.now - s.typed >= 0.12 {
-                s.sent = q.clone(); s.serial += 1;
-                let (serial, latest, q) = (s.serial, s.latest.clone(), q.clone()); latest.store(serial, Relaxed);
-                // A question that has been typed over by the time its turn comes isn't worth asking.
-                self.net.go(move |a| Msg::Found(serial, if latest.load(Relaxed) == serial { look(a, &q, 0, FEW) } else { Ok(Found::default()) }));
+            } else if self.now - s.typed >= s.rest() {
+                s.send(&mut self.net, q.clone())
             } else {
                 self.ctx.request_repaint_after_secs(0.05)
             }
@@ -477,6 +488,32 @@ mod tests {
     }
     fn fit(q: &str, name: &str) -> u32 { Taste::new(q, &Found::default()).fit(name) }
 
+    /// A server that needs four seconds for every word but "ready", and what it was asked.
+    fn slow() -> (Net, Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::{io::{BufRead, BufReader, Write}, net::TcpListener, sync::Mutex, thread, time::Duration};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap(); let base = format!("http://{}", l.local_addr().unwrap()); let log = Arc::new(Mutex::new(vec![])); let seen = log.clone();
+        thread::spawn(move || for s in l.incoming() { let (mut s, seen) = (s.unwrap(), seen.clone()); thread::spawn(move || {
+            let mut r = BufReader::new(s.try_clone().unwrap()); let mut first = String::new(); r.read_line(&mut first).unwrap(); loop { let mut h = String::new(); r.read_line(&mut h).unwrap(); if h.trim().is_empty() { break } }
+            let q = first.split("&query=").nth(1).unwrap().split('&').next().unwrap().to_owned(); seen.lock().unwrap().push(q.clone()); if q != "ready" { thread::sleep(Duration::from_secs(4)) }
+            let body = if q == "ready" { r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"1","title":"Ready","artist":"Somebody"}]}}}"# } else { r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"# };
+            let _ = write!(s, "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }); });
+        (Net::new(Api::new(crate::store::Server { base, user: "u".into(), ..Default::default() }, String::new(), Default::default()), Context::default()), log)
+    }
+
+    /// Words that were typed over still keep a slow server busy, but not the search someone is waiting for.
+    #[test]
+    fn an_old_search_never_holds_up_a_new_one() {
+        use std::time::{Duration, Instant};
+        let (mut net, log) = slow(); let mut s = Search::default(); assert_eq!(s.rest(), 0.12); let start = Instant::now();
+        for q in ["one word", "two words", "three words", "four words", "ready"] { s.send(&mut net, q.into()); std::thread::sleep(Duration::from_millis(60)) }
+        assert!(s.rest() > 0.8, "four are still out, so typing has to rest longer");
+        let Msg::Found(serial, Ok(f)) = net.rx.recv_timeout(Duration::from_secs(3)).expect("an answer before the old ones") else { panic!("not an answer") };
+        assert_eq!((serial, f.songs.len()), (s.serial, 1)); assert!(start.elapsed() < Duration::from_secs(3));
+        // The old ones found nothing, and don't try again with a single word.
+        for _ in 0..4 { let Msg::Found(n, Ok(f)) = net.rx.recv_timeout(Duration::from_secs(8)).unwrap() else { panic!("not an answer") }; assert!(n < serial && f.songs.is_empty()) }
+        assert_eq!(log.lock().unwrap().len(), 5); assert_eq!(s.rest(), 0.12)
+    }
     #[test]
     fn the_song_that_was_asked_for_comes_first() {
         // What a search through Octo-Fiesta really answered, in its order.

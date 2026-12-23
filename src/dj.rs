@@ -45,7 +45,7 @@ impl App {
     pub fn dj_ask(&mut self) {
         let Some(q) = self.queue.get(self.qi).filter(|_| self.dj_on()) else { return }; if self.dj.busy || self.dj.asked == q.uid { return } self.dj.asked = q.uid; self.dj.busy = true;
         // It builds on what someone chose, so it doesn't drift away from that with every set.
-        let uid = q.uid; let own = self.queue[..=self.qi].iter().rev().find(|q| !q.dj).map(|q| q.song.clone()).filter(|_| self.rand() < 0.5); let from = own.unwrap_or_else(|| q_song(&self.queue[self.qi])); self.net.go(move |a| Msg::Dj(uid, look(a, &from)));
+        let uid = q.uid; let own = self.queue[..=self.qi].iter().rev().find(|q| !q.dj).map(|q| q.song.clone()).filter(|_| self.rand() < 0.5); let from = own.unwrap_or_else(|| q_song(&self.queue[self.qi])); self.net.aside(move |a| Msg::Dj(uid, look(a, &from)));
     }
     pub fn dj_found(&mut self, uid: u64, r: Result<Vec<Arc<Song>>, String>) {
         self.dj.busy = false; let waits = std::mem::take(&mut self.dj.waits); let Some(now) = self.queue.get(self.qi).filter(|_| self.dj_on()).cloned() else { return };
