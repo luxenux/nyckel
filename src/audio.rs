@@ -4,7 +4,7 @@
 //! A clip is a song that only accompanies what is on screen. It plays in place of the music, which waits where it was.
 use crate::{api::{Api, Song}, store::Level};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded, unbounded};
-use crate::{eq::{Curve, Desk, Eq, Gains, flat}, rate::Rate};
+use crate::{eq::{Curve, Desk, Eq, Gains, flat}, guard::{Safe, honest, safely}, rate::Rate};
 use rodio::{ChannelCount, Decoder, Player, SampleRate, Source, mixer::Mixer, source::SeekError};
 use std::{
     collections::VecDeque,
@@ -91,7 +91,8 @@ fn temp() -> io::Result<File> {
     let dir = crate::store::cache_dir();
     std::fs::create_dir_all(&dir)?;
     let p = dir.join(format!("stream-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
-    let f = File::options().read(true).write(true).create(true).truncate(true).open(&p)?;
+    // Always a new file of our own, which nobody else can read.
+    let _ = std::fs::remove_file(&p); let mut o = File::options(); o.read(true).write(true).create_new(true); #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); } let f = o.open(&p)?;
     let _ = std::fs::remove_file(&p); // stays readable until closed, then the OS reclaims it
     Ok(f)
 }
@@ -119,7 +120,7 @@ fn fetch(api: Api, song: Arc<Song>, mp3: bool, ev: Sender<Ev>, wake: egui::Conte
             if kind.contains("json") || kind.contains("xml") { return Err(format!("The server refused to stream \"{}\".", g.title)) }
             // A converted stream has no known length, but its bit rate gives a close guess.
             s.st.lock().unwrap().len = len.parse().ok().or(rate.map(|k| (k as f32 * 125.0 * g.secs.max(1.0)) as u64));
-            let (mut body, mut buf, mut at) = (r.body_mut().as_reader(), vec![0u8; 64 << 10], 0u64);
+            let (mut body, mut buf, mut at) = (r.body_mut().with_config().limit(crate::api::BIGGEST).reader(), vec![0u8; 64 << 10], 0u64);
             loop {
                 if s.cancel.load(Relaxed) { return Ok(()) }
                 let n = body.read(&mut buf).map_err(|_| "The connection dropped while streaming.".to_string())?;
@@ -186,7 +187,7 @@ fn tune_in(api: Api, song: &Arc<Song>, ev: Sender<Ev>, wake: egui::Context) -> i
     })?;
     let l = live.clone();
     thread::Builder::new().name("radio-decode".into()).spawn(move || {
-        let Ok(mut d) = Decoder::builder().with_data(Tail(pipe, 0)).with_seekable(false).with_gapless(false).build() else { fail(&l, "This station uses a stream format Nyckel can't play.".into()); return };
+        let Some(mut d) = safely(|| Decoder::builder().with_data(Tail(pipe, 0)).with_seekable(false).with_gapless(false).build().ok().map(Safe::new)).flatten() else { fail(&l, "This station uses a stream format Nyckel can't play.".into()); return };
         *l.fmt.lock().unwrap() = Some((d.channels(), d.sample_rate()));
         loop { let b: Vec<f32> = d.by_ref().take(4096).collect(); if b.is_empty() { return } let mut b = Some(b); while let Some(x) = b.take() { if l.cancel.load(Relaxed) { return } if let Err(e) = tx.send_timeout(x, Duration::from_millis(200)) { if e.is_disconnected() { return } b = Some(e.into_inner()) } } }
     })?;
@@ -219,12 +220,12 @@ fn peaks(s: &Arc<Spool>, song: &Song, hint: &str) -> Option<Vec<f32>> {
     Some(v)
 }
 
-fn open(s: &Arc<Spool>, song: &Song, hint: &str) -> Result<Decoder<Reader>, String> {
-    let len = s.st.lock().unwrap().len;
+fn open(s: &Arc<Spool>, song: &Song, hint: &str) -> Result<Safe<Decoder<Reader>>, String> {
+    let len = s.st.lock().unwrap().len; let bad = || format!("Couldn't decode \"{}\".", song.title); if !honest(Reader { s: s.clone(), pos: 0 }) { return Err(bad()) }
     let mut b = Decoder::builder().with_data(Reader { s: s.clone(), pos: 0 }).with_gapless(true).with_seekable(true).with_coarse_seek(true);
     if let Some(l) = len { b = b.with_byte_len(l) }
     if ["mp3", "flac", "ogg", "m4a", "wav", "aac"].contains(&hint) { b = b.with_hint(hint) }
-    b.build().map_err(|_| format!("Couldn't decode \"{}\".", song.title))
+    safely(|| b.build().ok().map(Safe::new)).flatten().ok_or_else(bad)
 }
 
 /// Passes audio through untouched while copying a mono mix into a lock-free ring for the visuals.
@@ -405,7 +406,7 @@ impl Engine {
             if let Some(t) = c.seek {
                 // Only jump to parts that have already arrived; until then the seek stays pending.
                 let there = c.track.has(t); self.sh.buffering.store(!there, Relaxed);
-                if there { let _ = c.player.try_seek(Duration::from_secs_f32(t.max(0.0))); c.seek = None }
+                if there { if let Ok(t) = Duration::try_from_secs_f32(t.max(0.0)) { let _ = c.player.try_seek(t); } c.seek = None }
             } else { self.sh.pos.store(c.player.get_pos().as_secs_f32().to_bits(), Relaxed) }
             let left = c.track.song.secs - self.sh.pos();
             if self.want && c.seek.is_none() && !air && self.joined.is_none() && self.next.as_ref().is_some_and(|n| n.state().0) {

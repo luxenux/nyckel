@@ -14,7 +14,9 @@ impl<S: Source<Item = f32>> Rate<S> {
     /// Builds the filter for the source's current rate: one row of weights for every position between two samples.
     fn shape(&mut self) {
         self.ch = self.s.channels().get() as usize; self.buf = vec![vec![]; self.ch]; self.ready = false; let from = self.s.sample_rate().get(); if from == self.from { return }
-        self.from = from; let to = self.to.get(); let g = gcd(from, to); (self.up, self.down) = ((to / g) as usize, (from / g) as usize);
+        // A file can claim any rate at all. Beyond what sound is ever stored in, or where the filter would grow to
+        // hundreds of megabytes, the nearest round one has to do.
+        self.from = from; let to = self.to.get(); let from = from.clamp(1000, 1_536_000); let from = if to / gcd(from, to) > 4000 { (from + 50) / 100 * 100 } else { from }; let g = gcd(from, to); (self.up, self.down) = ((to / g) as usize, (from / g) as usize);
         // The highest note that fits both rates, less room for the filter to fall off.
         let cut = (to as f64 / from as f64).min(1.0) * 0.955; self.half = (REACH / cut).ceil() as usize; let n = self.half * 2; self.table = Vec::with_capacity(self.up * n);
         for p in 0..self.up {
@@ -81,5 +83,7 @@ mod tests {
     #[test] fn albums_run_on() {
         let r = SampleRate::new(48000).unwrap(); let k = 44100; let mut v: Vec<f32> = Rate::new(tone(441.5, k, k as usize, 0), r).collect(); v.extend(Rate::new(tone(441.5, k, k as usize, k as usize), r)); let (_, n) = judge(&v, 441.5, 48000); println!("across the join: {n:.1} dB"); assert!(n < -70.0 && v.len() == 192000);
     }
+    /// A file can claim any rate. The filter stays small, and sound still comes out.
+    #[test] fn absurd_rates() { let t = std::time::Instant::now(); for from in [1, 7, 47999, 44101, 767_999, 1_000_003, u32::MAX] { for to in [8000, 44100, 48000, 192_000] { let r = Rate::new(tone(300.0, from, 60_000, 0), SampleRate::new(to).unwrap()); assert!(r.table.len() < 6 << 20, "{from} to {to}: {}", r.table.len()); assert!(r.take(1000).all(|x| x.is_finite())) } } assert!(t.elapsed().as_secs() < 100); }
     #[test] fn odd_input() { let r = SampleRate::new(48000).unwrap(); for n in [0, 1, 2, 30, 200] { assert_eq!(Rate::new(tone(300.0, 44100, n, 0), r).count() / 2, (n * 160).div_ceil(147), "{n}") } let mut x = Rate::new(tone(1000.0, 44100, 44100, 0), r); for _ in 0..9000 { x.next(); } x.try_seek(Duration::from_millis(500)).unwrap(); assert_eq!(x.count() / 2, 24000); }
 }

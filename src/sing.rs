@@ -1,6 +1,6 @@
 //! Lyrics on the stage. The words lie in the surface. Each one takes ink and rises as it is sung,
 //! long notes ripple letter by letter, and the line sinks back once it is over.
-use crate::{app::*, gl, lyrics::{Line, Lyrics}, motion::*, widgets::*};
+use crate::{app::*, gl, lyrics::{Line, Lyrics}, motion::*, script, widgets::*};
 use egui::*;
 use std::sync::Arc;
 
@@ -101,7 +101,7 @@ fn spots(row: &[epaint::text::Glyph], text: &str, nth: &mut usize) -> Vec<usize>
 }
 /// Lays out a line to be sung. Spaces are set wider than usual, so words have room to swell.
 fn verse(p: &Painter, s: &str, size: f32, weight: f32, max: f32) -> Arc<Galley> {
-    let fmt = |gap: f32| TextFormat { font_id: FontId::proportional(size), color: Color32::WHITE, coords: epaint::text::VariationCoords::new([(b"wght", weight)]), extra_letter_spacing: gap, line_height: Some(size * if size > 26.0 { 1.12 } else { 1.3 }), ..Default::default() };
+    let face = script::face(s, weight); let fmt = |gap: f32| TextFormat { font_id: FontId::new(size, face.clone()), color: Color32::WHITE, coords: epaint::text::VariationCoords::new([(b"wght", weight)]), extra_letter_spacing: gap, line_height: Some(size * if size > 26.0 { 1.12 } else { 1.3 }), ..Default::default() };
     let mut j = text::LayoutJob::default(); let tight = if size > 26.0 { -size * 0.014 } else { 0.0 }; let mut rest = s; while let Some(i) = rest.find(' ') { j.append(&rest[..i], 0.0, fmt(tight)); j.append(" ", 0.0, fmt(size * 0.055)); rest = &rest[i + 1..] } j.append(rest, 0.0, fmt(tight)); j.wrap.max_width = max; let g = p.layout_job(j); if rtl(s) { turn(g) } else { g }
 }
 /// Letters of scripts written from right to left.

@@ -1,5 +1,5 @@
 //! A year of listening, told one screen at a time, with a picture to keep at the end.
-use crate::{api::{Api, Song}, app::*, audio::Cmd, color::{Palette, Theme, lerp}, covers::{self, Size}, diary::{self, History, Moment, Top, Year}, gl::{self, Field, Off}, motion::*, overlay::Dialog, store, welcome::{COMMA, DIGIT, Letters, SINK}, widgets::*};
+use crate::{api::{Api, Song}, app::*, audio::Cmd, color::{Palette, Theme, lerp}, covers::{self, Size}, diary::{self, History, Moment, Top, Year}, gl::{self, Field, Off}, motion::*, overlay::Dialog, script, store, welcome::{COMMA, DIGIT, Letters, SINK}, widgets::*};
 use crossbeam_channel::bounded;
 use egui::*;
 use std::{collections::HashSet, sync::Arc, time::{Duration, SystemTime, UNIX_EPOCH}};
@@ -69,7 +69,7 @@ fn poster(p: &Painter, th: &Theme, r: Rect, y: &Year, art: &[Option<TextureId>],
 const PICTURE: Vec2 = vec2(540.0, 675.0);
 /// Lays the summary out for a picture, away from the window. The graphics card then only has to paint it.
 fn sketch(api: &Api, y: &Year, art: &[String], mut th: Theme, time: f32) -> Off {
-    let c = Context::default(); c.set_fonts(fonts()); c.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())); th.lamp = vec2(-0.707, -0.707);
+    let c = Context::default(); c.set_fonts(fonts()); c.add_font_provider(script::Fonts::new()); th.lamp = vec2(-0.707, -0.707);
     let tex: Vec<Option<TextureHandle>> = art.iter().map(|id| covers::picture(api, id).map(|i| c.load_texture("cover", i, TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR }))).collect(); let ids: Vec<Option<TextureId>> = tex.iter().map(|t| t.as_ref().map(TextureHandle::id)).collect();
     let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, PICTURE)), max_texture_side: Some(4096), ..Default::default() }; input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(2.0);
     let out = c.run_ui(input, |ui| { let r = Rect::from_min_size(Pos2::ZERO, PICTURE); let p = ui.painter().with_clip_rect(r); gl::field(&p, Field { cols: th.stage, time, energy: 0.0, mouse: [0.5, 0.5, 0.0, 0.0] }); poster(&p, &th, r, y, &ids, pos2(54.0, -236.0)) });

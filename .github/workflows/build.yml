@@ -27,9 +27,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -qy libasound2-dev
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: "!startsWith(github.ref, 'refs/tags/')" # what gets released is built from nothing but the code
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked
 
   linux:
@@ -44,8 +46,10 @@ jobs:
           - { arch: aarch64, os: ubuntu-22.04-arm, nfpm: arm64, nfpm_sha: c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde, tool_sha: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158, runtime_sha: 00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - run: sudo apt-get update -q && sudo apt-get install -qy libasound2-dev desktop-file-utils
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: "!startsWith(github.ref, 'refs/tags/')" # what gets released is built from nothing but the code
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { key: "${{ matrix.arch }}" }
       - name: Get the packaging tools
         run: |
@@ -70,7 +74,9 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { persist-credentials: false }
+      - if: "!startsWith(github.ref, 'refs/tags/')" # what gets released is built from nothing but the code
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked --features updates
       - name: Make the installer and the portable zip
         shell: bash
@@ -96,7 +102,9 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { persist-credentials: false }
+      - if: "!startsWith(github.ref, 'refs/tags/')" # what gets released is built from nothing but the code
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked
       - run: packaging/macos/build.sh out
       - run: VERSION=99.0.0 packaging/macos/build.sh next && cp packaging/pretend-release.py next/ # to try updating to
@@ -344,6 +352,7 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { pattern: "{linux-*,windows}", path: dl, merge-multiple: true }
       # `gh attestation verify FILE --repo luxenux/nyckel` then says which commit and which run of this file made it.
