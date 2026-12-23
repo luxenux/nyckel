@@ -30,6 +30,19 @@ The installers aren't signed, because signing needs paid Apple and Microsoft dev
 
 Linux needs a system from 2022 or later (glibc 2.35).
 
+### Check your download
+
+You don't have to take our word for it that a file is the real one. GitHub builds every download from the code you see here, never someone's own computer, and there are two ways to check yours:
+
+- **Is it the same file?** Compare its checksum with the line for it in [SHA256SUMS](https://github.com/luxenux/nyckel/releases/latest/download/SHA256SUMS). `Get-FileHash Nyckel-Setup.exe` shows it on Windows, `shasum -a 256 Nyckel.dmg` on a Mac and `sha256sum` on Linux.
+- **Where does it come from?** Releases after 0.3.2 also carry a signed record of the code and the build that made them. [GitHub's command line tool](https://cli.github.com) checks it once you are signed in:
+
+  ```sh
+  gh attestation verify Nyckel-Setup.exe --repo luxenux/nyckel
+  ```
+
+The Windows installer shows the start of the commit it was built from on its first screen. On a file you can't check, or that came from anywhere but [the release page](https://github.com/luxenux/nyckel/releases), don't choose **Run anyway**.
+
 ### Updates
 
 Nyckel updates itself. When it starts, it asks GitHub whether there is a new version, installs it in the background and tells you when it's ready. The music keeps playing, and the new version opens the next time you start Nyckel, or right away if you choose **Restart**.
@@ -118,7 +131,7 @@ cargo run --release
 
 A copy you build yourself never looks for updates, so nothing replaces your changes.
 
-`cargo test` runs the tests. The scripts that make each installer are in [`packaging`](packaging), and [the build](.github/workflows/build.yml) installs and starts every one of them on a clean system before a release goes out.
+`cargo test` runs the tests. The scripts that make each installer are in [`packaging`](packaging). [`packaging/installer.py`](packaging/installer.py) draws what the Windows and Mac ones show, from the app's own colours and lettering; run it again when those change. [The build](.github/workflows/build.yml) installs and starts every one of them on a clean system before a release goes out.
 
 [`demo`](demo) makes a small made-up music library and serves it with Navidrome on your own computer, which is handy for trying things out. The covers, songs and lyrics in the pictures above come from there.
 

@@ -24,4 +24,4 @@ If you have 0.2.0 or 0.2.1, download this version from the list below. Starting 
 
 On ARM computers with Linux, take the file with `aarch64` or `arm64` in its name.
 
-The installers aren't signed, so Windows and macOS warn you the first time. [The README](https://github.com/luxenux/nyckel#the-first-time-you-open-it) shows how to get past that.
+The installers aren't signed, so Windows and macOS warn you the first time. [The README](https://github.com/luxenux/nyckel#the-first-time-you-open-it) shows how to get past that, and how to [check your download](https://github.com/luxenux/nyckel#check-your-download) first.
