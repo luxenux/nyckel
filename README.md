@@ -3,8 +3,8 @@
 <p align="center">A music player for the songs on your own server.<br>Written in Rust for Linux, Windows and macOS.</p>
 
 <p align="center">
-  <a href="https://github.com/luxenux/nyckel/blob/main/media/nyckel-ad.mp4"><img src="media/nyckel-ad-preview.webp" width="880" alt="The Nyckel ad: the app's home page, lyrics, equalizer and features in motion"></a><br>
-  <a href="https://github.com/luxenux/nyckel/blob/main/media/nyckel-ad.mp4"><b>Watch the ad with sound</b></a> (58 seconds)
+  <a href="https://github.com/luxenux/nyckel/raw/main/media/nyckel-ad.mp4"><img src="media/nyckel-ad-preview.webp" width="880" alt="The Nyckel ad: the app's home page, lyrics, equalizer and features in motion"></a><br>
+  <a href="https://github.com/luxenux/nyckel/raw/main/media/nyckel-ad.mp4"><b>Get the ad with sound</b></a> (58 seconds, 9 MB)
 </p>
 
 Nyckel plays music from [Navidrome](https://www.navidrome.org), [Jellyfin](https://jellyfin.org) and other servers that speak Subsonic. It is one small native program with no browser inside. The name comes from the *nyckelharpa*, a Swedish fiddle played with keys.
@@ -16,7 +16,7 @@ Nyckel plays music from [Navidrome](https://www.navidrome.org), [Jellyfin](https
 | **Windows** 10 or 11 | [Nyckel-Setup.exe](https://github.com/luxenux/nyckel/releases/latest/download/Nyckel-Setup.exe) | Run it. Nyckel is in the Start menu. |
 | **macOS** 11 or later | [Nyckel.dmg](https://github.com/luxenux/nyckel/releases/latest/download/Nyckel.dmg) | Drag Nyckel onto Applications. It runs on Apple and Intel chips. |
 | **Any Linux** | [Nyckel-x86_64.AppImage](https://github.com/luxenux/nyckel/releases/latest/download/Nyckel-x86_64.AppImage) | Allow it to run (see below) and open it. It adds itself to your app launcher. |
-| **Debian, Ubuntu, Mint** | [nyckel_amd64.deb](https://github.com/luxenux/nyckel/releases/latest/download/nyckel_amd64.deb) | `sudo apt install ./nyckel_amd64.deb` |
+| **Debian 12, Ubuntu 22.04, Mint 21** or later | [nyckel_amd64.deb](https://github.com/luxenux/nyckel/releases/latest/download/nyckel_amd64.deb) | `sudo apt install ./nyckel_amd64.deb` |
 | **Fedora** | [nyckel.x86_64.rpm](https://github.com/luxenux/nyckel/releases/latest/download/nyckel.x86_64.rpm) | `sudo dnf install ./nyckel.x86_64.rpm` |
 | **openSUSE** | [nyckel.x86_64.rpm](https://github.com/luxenux/nyckel/releases/latest/download/nyckel.x86_64.rpm) | `sudo zypper install --allow-unsigned-rpm ./nyckel.x86_64.rpm` |
 | **Arch, Manjaro, CachyOS** | [nyckel-x86_64.pkg.tar.zst](https://github.com/luxenux/nyckel/releases/latest/download/nyckel-x86_64.pkg.tar.zst) | `sudo pacman -U nyckel-x86_64.pkg.tar.zst` |
@@ -46,12 +46,15 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 
 ## Screenshots
 
-| | |
-| --- | --- |
-| ![The home page in light colours](media/home-light.webp) | ![An album in dark colours](media/album-dark.webp) |
-| ![The player with its waveform and lyrics](media/player-light.webp) | ![Japanese lyrics with their pronunciation and translation](media/lyrics-dark.webp) |
-| ![The ten-band equalizer in Settings](media/equalizer-dark.webp) | ![A wall of genres](media/genres-dark.webp) |
-| ![The queue beside the home page](media/queue-light.webp) | ![Lyrics lighting up word by word](media/lyrics-light.webp) |
+<p align="center">
+  <img src="media/home-light.webp" width="49%" alt="The home page in light colours">
+  <img src="media/album-dark.webp" width="49%" alt="An album in dark colours">
+  <img src="media/player-light.webp" width="49%" alt="The player with its waveform and lyrics">
+  <img src="media/lyrics-dark.webp" width="49%" alt="Japanese lyrics with their pronunciation and translation">
+  <img src="media/genres-dark.webp" width="49%" alt="A wall of genres">
+  <img src="media/queue-light.webp" width="49%" alt="The queue beside the home page">
+  <img src="media/equalizer-dark.webp" width="98.5%" alt="The ten-band equalizer in Settings">
+</p>
 
 ## What it does
 

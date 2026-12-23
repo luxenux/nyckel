@@ -13,8 +13,8 @@ impl App {
         if stage > 0.985 { return }
         if let Some((old, since, at)) = self.prev.clone() { let a = 1.0 - ((self.now - at) as f32 / 0.15).min(1.0); if a > 0.0 { let v = View { r, a, live: false, old: true, since, p: self.layer(ui, a) }; self.page_ui(ui, &old, &v) } }
         let v = View { r, a: 1.0, live: free, old: false, since: self.since, p: self.layer(ui, 1.0) }; let page = self.page();
-        if let Some(e) = self.lib.error.clone() { self.trouble(ui, &v, &e); return }
-        if !self.lib.ready { self.skeleton(&v); return }
+        // Settings needs nothing from the server, and is where to go when the server can't be reached.
+        if page != Page::Settings { if let Some(e) = self.lib.error.clone() { self.trouble(ui, &v, &e); return } if !self.lib.ready { self.skeleton(&v); return } }
         self.page_ui(ui, &page, &v); self.scrollbar(ui, &page, &v);
         if self.stack.len() > 1 {
             let e = self.m.enter(self.since, 0); let c = pos2(r.left() + 22.0, 46.0); let mut p = v.p.clone(); p.set_opacity(e);
