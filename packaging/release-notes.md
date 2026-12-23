@@ -1,10 +1,14 @@
-Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers. This is a small update to [0.5.0](https://github.com/luxenux/nyckel/releases/tag/v0.5.0), which came out the same day.
+Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers.
 
 ## What's new
 
-- Discord shows the right cover for many more albums, including ones that go by a Japanese or other name elsewhere. Before, Nyckel's own icon often took its place.
-- Covers show up sooner. Nyckel now asks ListenBrainz first, a sister site of MusicBrainz that answers faster. It sees the artist and title of what you play, and only while the Discord switch is on and Discord is open.
-- If you skipped 0.5.0, you also get better search, what you're playing on Discord, and a top song for every part of your year in music.
+- On Linux, the music now keeps playing when you close the window on Wayland too, and Nyckel waits in the tray. If your desktop has no tray, as with GNOME, there is a switch in Settings: Keep playing when closed.
+- On a Mac, Nyckel now also has an icon in the menu bar.
+- With Octo-Fiesta, Download to Library on an album's page puts the whole album on your server. A click on a song's cloud does the same for one song.
+- When your server can't open a song yet, Nyckel waits and tries again instead of saying it was refused. The player tells you when a song is still downloading.
+- Your music now reaches every Discord that's open, not only the first one that answers. On Linux, that could be a helper program that never passed it on. Settings shows who Nyckel is connected to.
+- Japanese, Chinese, Korean, Greek, Thai and other scripts now use one matching font per line, as bold as the rest.
+- Nyckel went through a thorough security check. Downloads always stay in their folder, whatever a server calls them. Updates and sign-ins are better protected, and many damaged songs, covers and lyrics that made Nyckel close no longer do.
 
 ## Installation
 

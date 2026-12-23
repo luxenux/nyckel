@@ -31,6 +31,7 @@
   <requires><display_length compare="ge">980</display_length></requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.0" date="2026-12-23"><description><p>Keeps playing when you close the window on every Linux desktop, downloads whole albums to your library with Octo-Fiesta, waits for songs your server can't open yet, reaches every Discord that is open, sets Japanese, Chinese, Korean and other scripts in one matching font, and closes the holes a security check found.</p></description></release>
     <release version="0.5.1" date="2026-12-23"><description><p>Finds many more album covers for Discord.</p></description></release>
     <release version="0.5.0" date="2026-12-23"><description><p>Finds the song you typed first and shows every result when you press Enter, only plays on with songs from your library, can show what you play on Discord, and gives every part of your year its own music.</p></description></release>
     <release version="0.4.0" date="2026-12-23"><description><p>Looks back at your year in music: how long you listened and what you played most, with a picture to save and a playlist of your top songs.</p></description></release>
