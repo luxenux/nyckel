@@ -76,7 +76,7 @@ impl App {
 
         if discord::known() {
             self.section(ui, v, &mut y, "Discord"); let name = "Show what you're playing";
-            let r = self.setting(ui, v, &mut y, name, "Puts the song, artist, album, cover and progress on your Discord profile. Nyckel collects nothing: it tells the Discord app on this computer, and who sees it is between you and Discord. Covers are looked up on MusicBrainz and the Cover Art Archive, which see the artist, album and song.", x1); if self.toggle_at(ui, v, name, r, self.cfg.discord) { self.cfg.discord = !self.cfg.discord; self.cfg.save() }
+            let r = self.setting(ui, v, &mut y, name, "Puts the song, artist, album, cover and progress on your Discord profile. Nyckel collects nothing, and who sees it is between you and Discord. Covers come from MusicBrainz and its sister sites ListenBrainz and Cover Art Archive, which see the artist, album and song.", x1); if self.toggle_at(ui, v, name, r, self.cfg.discord) { self.cfg.discord = !self.cfg.discord; self.cfg.save() }
             let (s, note) = match self.discord.link() { Link::Off => ("", ""), Link::Open => ("Connected to Discord", "Who can see it is up to the activity settings in Discord."), Link::Closed => ("Discord isn't open", "Nyckel connects by itself once the Discord app is running on this computer."), Link::Refused => ("Discord turned Nyckel away", "Nyckel tries again in a few minutes. A newer version may be needed.") }; if !s.is_empty() { self.setting(ui, v, &mut y, s, note, x1); }
         }
 
@@ -134,7 +134,7 @@ impl App {
     fn section(&mut self, ui: &Ui, v: &View, y: &mut f32, s: &str) { *y += 26.0; let r = text(&v.p, pos2(v.r.left(), *y), Align2::LEFT_TOP, s, 27.0, 820.0, self.th.text); say(ui, Id::unique(("section", s)), r, Role::Heading, s); *y += 50.0 }
     /// One setting: its name and what it does on the left, and the space for its control on the right.
     fn setting(&mut self, ui: &Ui, v: &View, y: &mut f32, name: &str, note: &str, x1: f32) -> Rect {
-        let th = self.th; let g = layout(&v.p, note, 14.5, 430.0, th.text2, (x1 - v.r.left() - 340.0).max(220.0), 4); let h = if note.is_empty() { 60.0 } else { g.size().y + 46.0 }; let r = Rect::from_min_max(pos2(v.r.left(), *y), pos2(x1, *y + h)); text(&v.p, pos2(r.left(), if note.is_empty() { r.center().y } else { r.top() + 20.0 }), Align2::LEFT_CENTER, name, 16.5, 580.0, th.text); if !note.is_empty() { let b = Rect::from_min_size(pos2(r.left(), r.top() + 34.0), g.size()); v.p.galley(b.min, g, th.text2); say(ui, Id::unique(("note", name)), b, Role::Label, note) } *y += h + 12.0; r
+        let th = self.th; let g = layout(&v.p, note, 14.5, 430.0, th.text2, (x1 - v.r.left() - 340.0).max(220.0), 7); let h = if note.is_empty() { 60.0 } else { g.size().y + 46.0 }; let r = Rect::from_min_max(pos2(v.r.left(), *y), pos2(x1, *y + h)); text(&v.p, pos2(r.left(), if note.is_empty() { r.center().y } else { r.top() + 20.0 }), Align2::LEFT_CENTER, name, 16.5, 580.0, th.text); if !note.is_empty() { let b = Rect::from_min_size(pos2(r.left(), r.top() + 34.0), g.size()); v.p.galley(b.min, g, th.text2); say(ui, Id::unique(("note", name)), b, Role::Label, note) } *y += h + 12.0; r
     }
     fn toggle_at(&mut self, ui: &Ui, v: &View, name: &str, r: Rect, on: bool) -> bool { let th = self.th; let b = Rect::from_center_size(pos2(r.right() - 32.0, r.center().y), vec2(64.0, 36.0)); switch(ui, &v.p, &mut self.m, &th, Id::unique(("switch", name)), name, b, on, v.live) }
     /// A slider with its value spelled out above it. Saves when let go.

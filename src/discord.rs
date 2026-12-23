@@ -2,7 +2,8 @@
 //! until someone turns it on, and nothing is looked up unless Discord is open.
 //!
 //! Discord shows a picture by its web address. The address of a cover on one's own server holds the sign-in, so covers
-//! come from the Cover Art Archive instead, by way of MusicBrainz. Both are free, public and run by non-profits.
+//! come from the Cover Art Archive instead, by way of ListenBrainz and MusicBrainz. All three are free, public and run by
+//! non-profits.
 use crate::{find::{core, fold, made_by}, store};
 use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 use serde_json::{Value, json};
@@ -18,6 +19,9 @@ const GAP: Duration = Duration::from_millis(4200);
 /// Long enough for someone skipping through songs to arrive at one.
 const SETTLE: Duration = Duration::from_millis(500);
 const WAIT: Duration = Duration::from_millis(2500);
+/// MusicBrainz is often too busy for everyone at once. It pays to come back, and a song leaves time for that.
+const PATIENCE: Duration = Duration::from_secs(6);
+const TRIES: u8 = 15;
 const AGAIN: Duration = Duration::from_secs(15);
 /// How often it is said again, which is also how a Discord that was closed gets noticed.
 const BEAT: Duration = Duration::from_secs(30);
@@ -113,8 +117,8 @@ fn serve(rx: Receiver<Option<Playing>>, say: impl Fn(Link), connect: impl Fn() -
     loop {
         let soon = due.map_or_else(never, |t| after(t.saturating_duration_since(Instant::now())));
         select! {
-            recv(rx) -> m => { let Ok(p) = m else { if up && let Some(w) = &mut line { let _ = show(w, &Value::Null, n + 1); } return }; let now = Instant::now(); due = Some(if p.is_none() { now.max(last + Duration::from_millis(600)) } else { (now + SETTLE).max(last + GAP) }); since = now; want = p; continue }
-            recv(found) -> m => { busy = false; if let Ok((k, c)) = m { let news = c.as_ref().is_some_and(Option::is_some); if let Some(c) = c { covers.insert(k.clone(), c); } if want.as_ref().is_some_and(|p| news || key(p) != k) { due = Some((last + GAP).max(Instant::now())) } } continue }
+            recv(rx) -> m => { let Ok(p) = m else { if up && let Some(w) = &mut line { let _ = show(w, &Value::Null, n + 1); } return }; let now = Instant::now(); due = Some(if p.is_none() { now.max(last + Duration::from_millis(600)) } else { (now + SETTLE).max(last + GAP) }); if p.as_ref().map(key) != want.as_ref().map(key) { tries.clear() } since = now; want = p; continue }
+            recv(found) -> m => { busy = false; if let Ok((k, c)) = m { if c.is_none() { due = Some(due.map_or(Instant::now() + PATIENCE, |t| t.min(Instant::now() + PATIENCE))) } let news = c.as_ref().is_some_and(Option::is_some); if let Some(c) = c { covers.insert(k.clone(), c); } if want.as_ref().is_some_and(|p| news && key(p) == k || key(p) != k && !covers.contains_key(&key(p))) { due = Some((last + GAP).max(Instant::now())) } } continue }
             recv(soon) -> _ => {}
         }
         if line.is_none() {
@@ -123,7 +127,7 @@ fn serve(rx: Receiver<Option<Playing>>, say: impl Fn(Link), connect: impl Fn() -
         let w = line.as_mut().unwrap(); n += 1; let sent = match &want {
             None => show(w, &Value::Null, n).map(|_| up = false),
             Some(p) => {
-                let k = key(p); let c = covers.get(&k).cloned(); if c.is_none() && !busy && !k.is_empty() { let t = tries.entry(k).or_default(); if *t < 3 { *t += 1; busy = true; let _ = ask.send(p.clone()); } }
+                let k = key(p); let c = covers.get(&k).cloned(); if c.is_none() && !busy && !k.is_empty() { let t = tries.entry(k).or_default(); if *t < TRIES { *t += 1; busy = true; let _ = ask.send(p.clone()); } }
                 // Most covers are here in a moment, and then the song and its cover appear together.
                 if c.is_none() && busy && since.elapsed() < WAIT { due = Some(since + WAIT); continue }
                 let c = c.flatten(); let mut r = show(w, &activity(p, c.as_deref(), plain), n); if !plain && matches!(r, Ok(false)) { plain = true; n += 1; r = show(w, &activity(p, c.as_deref(), true), n) } last = Instant::now(); r.map(|_| up = true)
@@ -141,17 +145,17 @@ fn key(p: &Playing) -> String { if p.artist.is_empty() || p.radio && p.title == 
 fn lead(p: &Playing) -> &str { if p.album_artist.is_empty() || fold(&p.album_artist) == "various artists" { &p.artist } else { &p.album_artist } }
 
 /// Finds covers. What it found is kept on disk, so nobody is asked twice about the same album.
-struct Covers { agent: ureq::Agent, music: String, archive: String, kept: Value, last: Option<Instant>, pause: Duration }
+struct Covers { agent: ureq::Agent, listen: String, music: String, archive: String, kept: Value, heard: HashMap<String, Value>, last: Option<Instant>, pause: Duration }
 impl Covers {
     fn new() -> Covers {
         // Only for trying things out against a server on this computer.
         let here = std::env::var("NYCKEL_COVERS_FROM").ok().filter(|u| u.starts_with("http://127.0.0.1:"));
-        Covers::at(here.as_deref().unwrap_or("https://musicbrainz.org"), here.as_deref().unwrap_or("https://coverartarchive.org"), store::read(&store::cache_dir().join("discord.json")).filter(Value::is_object).unwrap_or_else(|| json!({})), Duration::from_millis(1100))
+        Covers::at(here.as_deref().unwrap_or("https://labs.api.listenbrainz.org"), here.as_deref().unwrap_or("https://musicbrainz.org"), here.as_deref().unwrap_or("https://coverartarchive.org"), store::read(&store::cache_dir().join("discord.json")).filter(Value::is_object).unwrap_or_else(|| json!({})), Duration::from_millis(1100))
     }
-    fn at(music: &str, archive: &str, kept: Value, pause: Duration) -> Covers {
+    fn at(listen: &str, music: &str, archive: &str, kept: Value, pause: Duration) -> Covers {
         let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
         let agent = ureq::Agent::config_builder().tls_config(tls).timeout_connect(Some(Duration::from_secs(8))).timeout_recv_response(Some(Duration::from_secs(15))).timeout_recv_body(Some(Duration::from_secs(15))).max_redirects(0).max_redirects_will_error(false).http_status_as_error(false).user_agent(AGENT).build().new_agent();
-        Covers { agent, music: music.into(), archive: archive.into(), kept, last: None, pause }
+        Covers { agent, listen: listen.into(), music: music.into(), archive: archive.into(), kept, heard: HashMap::new(), last: None, pause }
     }
     /// The address of a cover. `Some(None)` means there is none, `None` that nobody could be asked.
     fn find(&mut self, p: &Playing) -> Option<Option<String>> {
@@ -159,31 +163,58 @@ impl Covers {
         let u = self.search(p)?; if let Some(u) = &u { if self.kept.as_object().is_some_and(|m| m.len() >= 3000) { self.kept = json!({}) } self.kept[&k] = u.as_str().into(); store::write(&store::cache_dir().join("discord.json"), &self.kept) } Some(u)
     }
     fn search(&mut self, p: &Playing) -> Option<Option<String>> {
-        if number(&p.mbid) { let u = format!("{}/release/{}/front-500", self.archive, p.mbid); if self.there(&u)? { return Some(Some(u)) } }
+        if number(&p.mbid) { let u = self.of("release", &p.mbid); if self.there(&u)? { return Some(Some(u)) } }
+        // ListenBrainz knows most songs, answers at once, and names one release for each. It counts if that is the album.
+        let loose_song = p.album.is_empty() || p.radio; let songs = self.songs(p);
+        for (id, _) in songs.iter().flatten().filter(|s| loose_song || same(&s.1, &p.album)).take(3) { let u = self.of("release", id); if self.there(&u)? { return Some(Some(u)) } }
         let mut ids: Vec<String> = vec![];
-        if !p.album.is_empty() && !p.radio {
-            let v = self.ask("release-group", &format!("releasegroup:\"{}\" AND artist:({})", quoted(core(&p.album)), loose(lead(p))))?;
-            ids = pick(v["release-groups"].as_array().into_iter().flatten().filter(|g| by(g, lead(p))).map(|g| (g["title"].as_str().unwrap_or(""), g["id"].as_str().unwrap_or(""))), &p.album);
+        if !loose_song {
+            // An album from Japan goes by its Japanese name, and its English one is only on some of its releases.
+            let n = quoted(core(&p.album)); let names = format!("(releasegroup:\"{n}\" OR alias:\"{n}\" OR release:\"{n}\")");
+            ids = albums(&self.ask("release-group", &format!("{names} AND artist:({})", loose(lead(p))))?, &p.album, |g| by(g, lead(p)));
+            // The same goes for people: Kenshi Yonezu is there as 米津玄師.
+            if ids.is_empty() {
+                let who = lead(p); let q = quoted(who); let v = self.ask("artist", &format!("artist:\"{q}\" OR alias:\"{q}\""))?; let is = |v: &Value| v["name"].as_str().is_some_and(|n| fold(n) == fold(who));
+                let artist = v["artists"].as_array().into_iter().flatten().find(|a| is(a) || a["aliases"].as_array().into_iter().flatten().any(is)).and_then(|a| a["id"].as_str()).filter(|id| number(id)).map(str::to_owned);
+                if let Some(id) = artist { ids = albums(&self.ask("release-group", &format!("{names} AND arid:{id}"))?, &p.album, |_| true) }
+            }
         }
         if let Some(u) = self.first(&ids)? { return Some(Some(u)) }
-        // An album under another name, or none at all: the song knows which releases it is on.
-        let v = self.ask("recording", &format!("recording:\"{}\" AND artist:({})", quoted(core(&p.title)), loose(&p.artist)))?; let (want, mut more) = (fold(core(&p.title)), vec![]);
-        for r in v["recordings"].as_array().into_iter().flatten().filter(|r| by(r, &p.artist) && fold(core(r["title"].as_str().unwrap_or(""))) == want) { for g in r["releases"].as_array().into_iter().flatten().map(|x| &x["release-group"]) { let (id, extra) = (g["id"].as_str().unwrap_or("").to_owned(), g["secondary-types"].as_array().is_some_and(|t| !t.is_empty())); if number(&id) && !ids.contains(&id) && !more.contains(&(extra, id.clone())) { more.push((extra, id)) } } }
+        // An album nobody knows, or none at all: the song may be on others.
+        let v = self.ask("recording", &format!("recording:\"{}\" AND artist:({})", quoted(core(&p.title)), loose(&p.artist)))?; let mut more = vec![];
+        for r in v["recordings"].as_array().into_iter().flatten().filter(|r| by(r, &p.artist) && same(r["title"].as_str().unwrap_or(""), &p.title)) { for g in r["releases"].as_array().into_iter().flatten().map(|x| &x["release-group"]) { let (id, extra) = (g["id"].as_str().unwrap_or("").to_owned(), g["secondary-types"].as_array().is_some_and(|t| !t.is_empty())); if number(&id) && !ids.contains(&id) && !more.contains(&(extra, id.clone())) { more.push((extra, id)) } } }
         // Compilations last.
-        more.sort_by_key(|x| x.0); self.first(&more.into_iter().map(|x| x.1).collect::<Vec<_>>())
+        more.sort_by_key(|x| x.0); if let Some(u) = self.first(&more.into_iter().map(|x| x.1).collect::<Vec<_>>())? { return Some(Some(u)) }
+        for (id, _) in songs.as_ref()?.iter().take(3) { let u = self.of("release", id); if self.there(&u)? { return Some(Some(u)) } } Some(None)
     }
-    fn first(&mut self, ids: &[String]) -> Option<Option<String>> { for id in ids.iter().take(3) { let u = format!("{}/release-group/{id}/front-500", self.archive); if self.there(&u)? { return Some(Some(u)) } } Some(None) }
+    fn of(&self, kind: &str, id: &str) -> String { format!("{}/{kind}/{id}/front-500", self.archive) }
+    /// The releases ListenBrainz has this very song on: their numbers and names.
+    fn songs(&mut self, p: &Playing) -> Option<Vec<(String, String)>> {
+        let v = self.get(&format!("{}/recording-search/json?query={}", self.listen, crate::api::enc(&format!("{} {}", p.artist, core(&p.title)))), 1)?; let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_owned();
+        Some(v.as_array()?.iter().filter(|r| same(&s(r, "recording_name"), &p.title) && p.artist.split([',', ';', '&', '•']).any(|n| made_by(&s(r, "artist_credit_name"), &fold(n))) || made_by(&p.artist, &fold(&s(r, "artist_credit_name"))) && same(&s(r, "recording_name"), &p.title)).map(|r| (s(r, "release_mbid"), s(r, "release_name"))).filter(|r| number(&r.0)).collect())
+    }
+    fn first(&mut self, ids: &[String]) -> Option<Option<String>> { for id in ids.iter().take(3) { let u = self.of("release-group", id); if self.there(&u)? { return Some(Some(u)) } } Some(None) }
     /// The archive sends whoever asks for a cover it has on to where the picture is.
     fn there(&self, u: &str) -> Option<bool> { match self.agent.head(u).call().ok()?.status().as_u16() { 200..=399 => Some(true), 400 | 404 => Some(false), _ => None } }
-    /// MusicBrainz takes one question a second, and says so when it has too many from everyone together.
-    fn ask(&mut self, kind: &str, q: &str) -> Option<Value> {
-        let u = format!("{}/ws/2/{kind}?fmt=json&limit=10&query={}", self.music, crate::api::enc(q));
-        for go in 0..4 {
-            if let Some(t) = self.last { std::thread::sleep((self.pause * if go > 0 { 2 } else { 1 }).saturating_sub(t.elapsed())) } let r = self.agent.get(&u).call(); self.last = Some(Instant::now());
-            if let Ok(mut r) = r { match r.status().as_u16() { 200 => return serde_json::from_slice(&r.body_mut().with_config().limit(4 << 20).read_to_vec().ok()?).ok(), 429 | 500.. => {} _ => return None } }
+    fn ask(&mut self, kind: &str, q: &str) -> Option<Value> { self.get(&format!("{}/ws/2/{kind}?fmt=json&limit=10&query={}", self.music, crate::api::enc(q)), 4) }
+    /// MusicBrainz takes one question a second, and says so when it has too many from everyone together. Answers are kept
+    /// for a while, so coming back later goes on from there.
+    fn get(&mut self, u: &str, goes: u32) -> Option<Value> {
+        if let Some(v) = self.heard.get(u) { return Some(v.clone()) }
+        for go in 0..goes {
+            if let Some(t) = self.last { std::thread::sleep((self.pause * if go > 0 { 2 } else { 1 }).saturating_sub(t.elapsed())) } let r = self.agent.get(u).call(); self.last = Some(Instant::now());
+            if let Ok(mut r) = r { match r.status().as_u16() { 200 => { let v: Value = serde_json::from_slice(&r.body_mut().with_config().limit(4 << 20).read_to_vec().ok()?).ok()?; if self.heard.len() >= 50 { self.heard.clear() } self.heard.insert(u.into(), v.clone()); return Some(v) } 429 | 500.. => {} _ => return None } }
         }
         None
     }
+}
+/// Whether two names are the same but for what stands in brackets behind them.
+fn same(a: &str, b: &str) -> bool { let a = fold(core(a)); !a.is_empty() && a == fold(core(b)) }
+/// The numbers of the albums in an answer that go by this name, whichever of their names it is.
+fn albums(v: &Value, name: &str, ok: impl Fn(&Value) -> bool) -> Vec<String> {
+    let own = |x: &Value, k: &str| x[k].as_str().unwrap_or("").to_owned();
+    let all: Vec<(String, String)> = v["release-groups"].as_array().into_iter().flatten().filter(|g| ok(g)).flat_map(|g| { let id = own(g, "id"); let more = g["releases"].as_array().into_iter().chain(g["aliases"].as_array()).flatten().map(|x| if x["title"].is_string() { own(x, "title") } else { own(x, "name") }); std::iter::once(own(g, "title")).chain(more).map(move |t| (t, id.clone())).collect::<Vec<_>>() }).collect();
+    pick(all.iter().map(|(t, id)| (t.as_str(), id.as_str())), name)
 }
 /// Whether this is a MusicBrainz number. Servers fill them in, and they end up in an address.
 fn number(s: &str) -> bool { s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') }
@@ -198,7 +229,7 @@ fn by(v: &Value, line: &str) -> bool {
 /// The numbers of what goes by this name, exact names before those that only differ in what stands in brackets.
 fn pick<'a>(all: impl Iterator<Item = (&'a str, &'a str)>, name: &str) -> Vec<String> {
     let (full, short) = (fold(name), fold(core(name))); let mut v: Vec<(u8, String)> = all.filter(|x| number(x.1)).filter_map(|(t, id)| { let f = fold(t); Some((if f == full { 0 } else if f == short { 1 } else if fold(core(t)) == short { 2 } else { return None }, id.to_owned())) }).collect();
-    v.sort_by_key(|x| x.0); v.into_iter().map(|x| x.1).collect()
+    v.sort_by_key(|x| x.0); let mut out: Vec<String> = vec![]; for (_, id) in v { if !out.contains(&id) { out.push(id) } } out
 }
 
 #[cfg(test)]
@@ -259,11 +290,11 @@ mod tests {
     /// A pretend MusicBrainz and archive in one. It is busy the first time, as the real one often is.
     fn library(answers: Vec<(&'static str, Value)>, covers: Vec<&'static str>) -> (String, Arc<Mutex<Vec<String>>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap(); let at = format!("http://{}", l.local_addr().unwrap()); let log = Arc::new(Mutex::new(vec![])); let seen = log.clone();
-        std::thread::spawn(move || for (i, s) in l.incoming().enumerate() {
+        std::thread::spawn(move || { let mut busy = true; for s in l.incoming() {
             let mut s = s.unwrap(); let mut r = BufReader::new(s.try_clone().unwrap()); let mut first = String::new(); r.read_line(&mut first).unwrap(); let mut agent = String::new(); loop { let mut h = String::new(); r.read_line(&mut h).unwrap(); if h.to_lowercase().starts_with("user-agent:") { agent = h.clone() } if h.trim().is_empty() { break } } assert!(agent.contains("https://github.com/luxenux/nyckel"));
-            let path = first.split(' ').nth(1).unwrap().to_owned(); seen.lock().unwrap().push(path.clone()); let (code, body) = if i == 0 { (503, "{}".into()) } else if path.starts_with("/ws/2/") { (200, answers.iter().find(|a| path.contains(a.0)).map_or("{}".into(), |a| a.1.to_string())) } else if covers.iter().any(|c| path.contains(c)) { (307, String::new()) } else { (404, String::new()) };
+            let path = first.split(' ').nth(1).unwrap().to_owned(); seen.lock().unwrap().push(path.clone()); let (code, body) = if path.starts_with("/ws/2/") && std::mem::take(&mut busy) { (503, "{}".into()) } else if path.starts_with("/ws/2/") || path.starts_with("/recording-search/") { (200, answers.iter().find(|a| path.contains(a.0)).map_or(if path.starts_with("/rec") { "[]" } else { "{}" }.into(), |a| a.1.to_string())) } else if covers.iter().any(|c| path.contains(c)) { (307, String::new()) } else { (404, String::new()) };
             let _ = write!(s, "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nLocation: http://127.0.0.1:1/never\r\nConnection: close\r\n\r\n{body}", body.len());
-        }); (at, log)
+        } }); (at, log)
     }
     const A: &str = "aaaaaaaa-0000-0000-0000-000000000001"; const B: &str = "bbbbbbbb-0000-0000-0000-000000000002"; const C: &str = "cccccccc-0000-0000-0000-000000000003";
     #[test]
@@ -271,14 +302,39 @@ mod tests {
         let who = |n: &str| json!([{ "name": n, "artist": { "name": n } }]);
         let groups = json!({ "release-groups": [{ "id": C, "title": "Discovery", "artist-credit": who("Somebody Else") }, { "id": B, "title": "Discovery (Live)", "artist-credit": who("Daft Punk") }, { "id": A, "title": "Discovery", "artist-credit": who("Daft Punk") }] });
         let songs = json!({ "recordings": [{ "title": "Gin & Juice", "artist-credit": who("Snoop Dogg"), "releases": [{ "release-group": { "id": B, "secondary-types": ["Compilation"] } }, { "release-group": { "id": A } }] }] });
-        let (at, log) = library(vec![("/release-group", groups), ("/recording", songs)], vec![A, B, C]); let mut c = Covers::at(&at, &at, json!({}), Duration::ZERO); let of = |id: &str| Some(Some(format!("{at}/release-group/{id}/front-500")));
+        let (at, log) = library(vec![("/release-group", groups), ("/ws/2/recording", songs)], vec![A, B, C]); let mut c = Covers::at(&at, &at, &at, json!({}), Duration::ZERO); let of = |id: &str| Some(Some(format!("{at}/release-group/{id}/front-500")));
         // The exact name by the right people, the first refusal notwithstanding.
-        assert_eq!(c.search(&playing("One More Time", "Daft Punk", "Discovery")), of(A)); assert!(log.lock().unwrap()[0].starts_with("/ws/2/release-group?fmt=json&limit=10&query=releasegroup%3A%22Discovery%22%20AND%20artist%3A%28daft%20punk%29"));
+        assert_eq!(c.search(&playing("One More Time", "Daft Punk", "Discovery")), of(A)); assert!(log.lock().unwrap()[1].starts_with("/ws/2/release-group?fmt=json&limit=10&query=%28releasegroup%3A%22Discovery%22%20OR%20alias%3A%22Discovery%22%20OR%20release%3A%22Discovery%22%29%20AND%20artist%3A%28daft%20punk%29"));
         // Not on any album it knows by that name, but the song is on one. Compilations come last.
         assert_eq!(c.search(&playing("Gin and Juice (Remastered)", "Snoop Dogg, Daz", "My Mix")), of(A));
         // A number from the server settles it without asking around.
         let n = log.lock().unwrap().len(); assert_eq!(c.search(&Playing { mbid: C.into(), ..playing("x", "y", "z") }), Some(Some(format!("{at}/release/{C}/front-500")))); assert_eq!(log.lock().unwrap().len(), n + 1); assert!(!number("../../../../../../../../etc/passwd-0000"));
-        assert_eq!(c.search(&playing("Nothing", "Nobody", "Nowhere")), Some(None)); assert_eq!(Covers::at("http://127.0.0.1:1", "http://127.0.0.1:1", json!({}), Duration::ZERO).search(&playing("x", "y", "z")), None);
+        assert_eq!(c.search(&playing("Nothing", "Nobody", "Nowhere")), Some(None)); assert_eq!(Covers::at("http://127.0.0.1:1", "http://127.0.0.1:1", "http://127.0.0.1:1", json!({}), Duration::ZERO).search(&playing("x", "y", "z")), None);
+    }
+    #[test]
+    fn an_album_goes_by_any_of_its_names() {
+        let v = json!({ "release-groups": [{ "id": A, "title": "ウタの歌 ONE PIECE FILM RED", "artist-credit": [{ "name": "Ado", "artist": { "name": "Ado" } }], "releases": [{ "title": "Uta’s Songs One Piece Film Red" }, { "title": "UTA'S SONGS ONE PIECE FILM RED" }] }] });
+        let (at, _) = library(vec![("/release-group", v)], vec![A]); let mut c = Covers::at(&at, &at, &at, json!({}), Duration::ZERO); let found = Some(Some(format!("{at}/release-group/{A}/front-500")));
+        for name in ["UTA'S SONGS ONE PIECE FILM RED", "ウタの歌 ONE PIECE FILM RED"] { assert_eq!(c.search(&playing("Tot Musica", "Ado", name)), found) }
+        // And its artist by a name in another script.
+        let v = json!({ "release-groups": [{ "id": B, "title": "STRAY SHEEP", "artist-credit": [{ "name": "米津玄師", "artist": { "name": "米津玄師" } }] }] }); let who = json!({ "artists": [{ "id": A, "name": "Somebody" }, { "id": C, "name": "米津玄師", "aliases": [{ "name": "Kenshi Yonezu" }] }] });
+        let (at, log) = library(vec![("/ws/2/artist", who), ("/ws/2/release-group", v)], vec![B]); let mut c = Covers::at(&at, &at, &at, json!({}), Duration::ZERO); assert_eq!(c.search(&playing("Lemon", "Kenshi Yonezu", "STRAY SHEEP")), Some(Some(format!("{at}/release-group/{B}/front-500")))); assert!(log.lock().unwrap().iter().any(|p| p.ends_with(&format!("arid%3A{C}"))));
+    }
+    #[test]
+    fn songs_that_are_known_need_one_question() {
+        let of = |who: &str, song: &str, on: &str, id: &str| json!({ "artist_credit_name": who, "recording_name": song, "release_name": on, "release_mbid": id });
+        let v = json!([of("8-Bit Arcade", "Stranger Than Heaven", "Covers", C), of("Snoop Dogg, Tori Kelly & Ado", "STRANGER THAN HEAVEN", "Live", B), of("Snoop Dogg, Tori Kelly & Ado", "STRANGER THAN HEAVEN", "STRANGER THAN HEAVEN", A)]);
+        let (at, log) = library(vec![("/recording-search", v)], vec![A, B, C]); let mut c = Covers::at(&at, &at, &at, json!({}), Duration::ZERO); let of = |id: &str| Some(Some(format!("{at}/release/{id}/front-500")));
+        assert_eq!(c.search(&playing("Stranger Than Heaven", "Snoop Dogg, Tori Kelly, Ado", "Stranger than Heaven")), of(A)); assert_eq!(log.lock().unwrap().len(), 2);
+        // On an album nobody has heard of, another release of the same song has to do, but never somebody else's.
+        assert_eq!(c.search(&playing("Stranger Than Heaven", "Snoop Dogg, Tori Kelly, Ado", "My Mix")), of(B)); assert_eq!(c.search(&playing("Stranger Than Heaven", "Nobody", "My Mix")), Some(None));
+    }
+    /// `NYCKEL_SONGS="artist|title|album;…" cargo test real_covers -- --ignored --nocapture`
+    #[test]
+    #[ignore = "asks the real services"]
+    fn real_covers() {
+        let mut c = Covers::new(); c.kept = json!({});
+        for s in std::env::var("NYCKEL_SONGS").unwrap().split(';') { let s: Vec<&str> = s.split('|').collect(); let t = Instant::now(); let mut n = 0; let u = loop { n += 1; let u = c.search(&playing(s[1], s[0], s[2])); if u.is_some() || n == 8 { break u } }; println!("{:5.1}s, {n} goes: {} => {u:?}", t.elapsed().as_secs_f32(), s.join(" | ")) }
     }
     #[test]
     fn names_with_signs_in_them_are_safe_to_ask_for() { assert_eq!(loose("Earth, Wind & Fire AND (AC/DC) + \"x\""), "earth wind fire and ac dc x"); assert_eq!(quoted("a \"b\" \\"), "a \\\"b\\\" \\\\"); }
