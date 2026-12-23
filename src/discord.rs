@@ -78,10 +78,11 @@ fn connect(open: &[String]) -> Vec<(String, Line)> { connect_in(&["XDG_RUNTIME_D
 fn connect_in(dir: &std::path::Path, open: &[String]) -> Vec<(String, Line)> {
     // Flatpak and Snap keep it in a folder of their own.
     const ROOMS: [&str; 14] = ["", "app/com.discordapp.Discord", "app/com.discordapp.DiscordCanary", "app/com.discordapp.DiscordPTB", "app/dev.vencord.Vesktop", "app/io.github.equicord.equibop", "app/app.legcord.Legcord", ".flatpak/com.discordapp.Discord/xdg-run", ".flatpak/dev.vencord.Vesktop/xdg-run", ".flatpak/io.github.equicord.equibop/xdg-run", ".flatpak/app.legcord.Legcord/xdg-run", "snap.discord", "snap.discord-canary", "snap.discord-ptb"];
-    // Some people have a link in one place that leads to the other.
+    // Some people have a link in one place that leads to the other. It is only followed to tell them apart: a socket's
+    // path may be no longer than about 100 letters, and the real one can be longer than the one that leads there.
     let mut seen = open.to_vec(); let mut all: Vec<(String, Line)> = vec![];
     for (r, n) in ROOMS.iter().flat_map(|r| (0..10).map(move |n| (r, n))) {
-        let Ok(p) = std::fs::canonicalize(dir.join(r).join(format!("discord-ipc-{n}"))) else { continue }; let at = p.to_string_lossy().into_owned(); if seen.contains(&at) { continue } let Ok(s) = std::os::unix::net::UnixStream::connect(&p) else { continue };
+        let p = dir.join(r).join(format!("discord-ipc-{n}")); let Ok(real) = std::fs::canonicalize(&p) else { continue }; let at = real.to_string_lossy().into_owned(); if seen.contains(&at) { continue } let Ok(s) = std::os::unix::net::UnixStream::connect(&p) else { continue };
         let _ = (s.set_read_timeout(Some(Duration::from_secs(8))), s.set_write_timeout(Some(Duration::from_secs(8)))); seen.push(at.clone()); all.push((at, Box::new(s)))
     } all
 }
@@ -314,8 +315,10 @@ mod tests {
     #[test]
     fn sockets_are_found_wherever_they_are() {
         // Not through the environment, which other tests share: a room of its own, with a link in it that leads to the same place.
-        let dir = std::env::temp_dir().join(format!("nyckel-ipc-{}", std::process::id())); let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(dir.join("app/dev.vencord.Vesktop")).unwrap(); let (one, two) = (dir.join("discord-ipc-1"), dir.join("app/dev.vencord.Vesktop/discord-ipc-0"));
-        let _l = (std::os::unix::net::UnixListener::bind(&one).unwrap(), std::os::unix::net::UnixListener::bind(&two).unwrap()); std::os::unix::fs::symlink(&two, dir.join("discord-ipc-0")).unwrap(); let all = connect_in(&dir, &[]); assert_eq!(all.len(), 2); assert_eq!(connect_in(&dir, &[all[0].0.clone()]).len(), 1); drop(all); let _ = std::fs::remove_dir_all(&dir);
+        let dir = std::env::temp_dir().join(format!("ny-ipc-{}", std::process::id())); let _ = std::fs::remove_dir_all(&dir); std::fs::create_dir_all(dir.join("app/dev.vencord.Vesktop")).unwrap(); let (one, two) = (dir.join("discord-ipc-1"), dir.join("app/dev.vencord.Vesktop/discord-ipc-0"));
+        let _l = (std::os::unix::net::UnixListener::bind(&one).unwrap(), std::os::unix::net::UnixListener::bind(&two).unwrap()); std::os::unix::fs::symlink(&two, dir.join("discord-ipc-0")).unwrap(); let all = connect_in(&dir, &[]); assert_eq!(all.len(), 2); assert_eq!(connect_in(&dir, &[all[0].0.clone()]).len(), 1); drop(all);
+        // A short way to a place with a long name.
+        let deep = dir.join("d".repeat(90)); std::fs::create_dir(&deep).unwrap(); std::fs::rename(&one, deep.join("discord-ipc-1")).unwrap(); let short = dir.join("s"); std::os::unix::fs::symlink(&deep, &short).unwrap(); assert_eq!(connect_in(&short, &[]).len(), 1); let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn being_turned_away_is_noticed() {
