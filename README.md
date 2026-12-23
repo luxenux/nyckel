@@ -93,6 +93,7 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 - Search that answers as you type
 
 **Comfort**
+- Keeps playing when you close the window: by the clock on Windows and Linux, in the Dock on a Mac, or not at all if you'd rather it quit
 - Light and dark, in colours taken from the cover that's playing
 - Works by keyboard and with screen readers
 - A "Less motion" setting that turns the movement off

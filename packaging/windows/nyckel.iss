@@ -287,6 +287,15 @@ begin
   W := Full[0] + Round((Full[2] - Full[0]) * (Now / All)); for I := 0 to 2 do begin Bars[I].Visible := (W <= Full[I]) and ((I = 0) or (W > Full[I - 1])); if Bars[I].Visible then Bars[I].Width := W end;
 end;
 
+{ Nyckel may still be open with nothing but its icon by the clock to show for it, and Windows keeps the files of an open program. }
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var W: HWND; I: Integer; Exe: String;
+begin
+  Exe := ExpandConstant('{app}\nyckel.exe'); if (Step <> usUninstall) or not FileExists(Exe) or DeleteFile(Exe) then Exit;
+  W := FindWindowByClassName('NyckelTray'); if W = 0 then Exit; PostMessage(W, $10, 0, 0); { WM_CLOSE }
+  for I := 1 to 60 do begin Sleep(100); if DeleteFile(Exe) then Exit end;
+end;
+
 procedure DeinitializeSetup;
 begin
   if HasFont then RemoveFontResourceEx(ExpandConstant('{tmp}\text.ttf'), $10, 0);

@@ -255,6 +255,9 @@ jobs:
           }
           "window: $($p.MainWindowTitle), $([int]($p.WorkingSet64/1MB)) MB"
           if ($p.MainWindowTitle -notlike 'Nyckel*') { throw 'no window' }
+          # Closing the window leaves it by the clock. Starting it again brings the same one back.
+          function Away($p) { $p.Refresh(); [void]$p.CloseMainWindow(); Start-Sleep 3; $p.Refresh(); if ($p.HasExited) { throw 'closing the window quit Nyckel' }; if ($p.MainWindowHandle -ne 0) { throw 'the window is still there' } }
+          Away $p; Shot shot-tray.png; Start-Process $link; Start-Sleep 3; $q = @(Get-Process nyckel); if ($q.Count -ne 1 -or $q[0].Id -ne $p.Id -or $q[0].MainWindowTitle -notlike 'Nyckel*') { throw 'did not come back from the tray' }; Shot shot-back.png
           Stop-Process $p; Start-Sleep 1
 
           # It updates itself while it is open, and stays open.
@@ -267,7 +270,8 @@ jobs:
           $p = Get-Process nyckel* -ErrorAction SilentlyContinue; if (!$p) { throw 'closed while updating' }; Stop-Process $p; Start-Sleep 1; $env:NYCKEL_UPDATE_FROM = ''
           # The next start is the new version, which clears the old one away.
           Start-Process $link; Start-Sleep 8; $p = Get-Process nyckel; if (Get-ChildItem "$app\nyckel.old-*") { throw 'the old program is still there' }
-          # An update that can't work around an open Nyckel closes it and opens the new one.
+          # An update that can't work around an open Nyckel closes it and opens the new one, also when it is only by the clock.
+          Away $p
           $s = Start-Process -PassThru dl\Nyckel-Setup.exe -ArgumentList '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/FORCECLOSEAPPLICATIONS', '/relaunch=1'; if (!$s.WaitForExit(60000)) { Shot shot-stuck.png; throw 'the installer is stuck' }; Start-Sleep 5; # -Wait would also wait for Nyckel
           $q = Get-Process nyckel
           "before: $($p.Id), after: $($q.Id)"; if ($q.Id -eq $p.Id -or (Next "$app\nyckel.exe")) { throw 'was not opened again' }; Stop-Process $q; Start-Sleep 1
@@ -275,9 +279,10 @@ jobs:
           Expand-Archive dl\Nyckel-windows-portable.zip 'My Apps'; $env:NYCKEL_UPDATE_FROM = 'http://127.0.0.1:8099'; $x = Start-Process -Wait -PassThru 'My Apps\Nyckel\Nyckel.exe' -ArgumentList '--update'; $env:NYCKEL_UPDATE_FROM = ''
           Get-ChildItem 'My Apps\Nyckel' | Format-Table Name, Length; if ($x.ExitCode -ne 0 -or !(Next "$PWD\My Apps\Nyckel\Nyckel.exe")) { throw 'the portable one did not update' }; Stop-Process $hub
 
-          Remove-Item "$app\opengl32.dll", "$app\libgallium_wgl.dll", "$app\dxil.dll" -ErrorAction SilentlyContinue
+          # Uninstalling closes one that is only by the clock.
+          Start-Process $link; Start-Sleep 8; $p = Get-Process nyckel; Away $p
           Start-Process -Wait "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES'; Start-Sleep 2
-          if ((Test-Path $link) -or (Test-Path "$app\nyckel.exe")) { throw 'uninstalling left something behind' }
+          if ((Test-Path $link) -or (Test-Path "$app\nyckel.exe")) { throw 'uninstalling left something behind' }; if (Get-Process nyckel -ErrorAction SilentlyContinue) { throw 'uninstalling left Nyckel open' }
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: shot-Windows, path: "shot*.png" }
@@ -308,6 +313,11 @@ jobs:
           codesign --verify --strict --verbose /Applications/Nyckel.app; lipo -archs /Applications/Nyckel.app/Contents/MacOS/nyckel; otool -L /Applications/Nyckel.app/Contents/MacOS/nyckel | awk '/^[[:space:]]/{print $1}' | grep -vE '^(/usr/lib|/System)' && exit 1
           /Applications/Nyckel.app/Contents/MacOS/nyckel > log.txt 2>&1 & sleep 12; screencapture -x shot.png || true; cat log.txt; pgrep -x nyckel; pkill -x nyckel; sleep 1
           open -a Nyckel; sleep 6; pgrep -x nyckel
+          # Closing the window leaves it in the Dock, and opening it again brings the same one back.
+          seen() { swift -e 'import CoreGraphics; let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]; print(all.filter { ($0["kCGWindowOwnerName"] as? String) == "Nyckel" && ($0["kCGWindowLayer"] as? Int) == 0 }.count)'; }
+          was=$(pgrep -x nyckel); echo "windows: $(seen)"; if osascript -e 'tell application "System Events" to tell process "nyckel" to click (first button of window 1 whose subrole is "AXCloseButton")'; then
+            sleep 3; test "$(pgrep -x nyckel)" = "$was"; screencapture -x shot-closed.png || true; test "$(seen)" = 0; open -a Nyckel; sleep 3; test "$(pgrep -x nyckel)" = "$was"; test "$(seen)" = 1; screencapture -x shot-back.png || true; echo "closed to the Dock and back"
+          else echo "::warning::this machine doesn't let a script press the close button"; fi
           mdls -name kMDItemDisplayName -name kMDItemKind /Applications/Nyckel.app || true
       - name: See it update itself while it is open
         run: |

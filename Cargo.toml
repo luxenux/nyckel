@@ -27,6 +27,18 @@ yaml-rust2 = { version = "0.13", default-features = false }
 # Desktop media controls. The accessibility layer already brings this same version in.
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 native-tls = "0.2"
+# The tray icon, on the desktops that have a tray, and which of the two window systems this is.
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
+raw-window-handle = "0.6"
+
+# The tray icon. The window library already brings this same version in.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# Hiding the program the way a Mac does. The window library already brings these in too.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

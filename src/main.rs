@@ -22,6 +22,7 @@ mod rate;
 mod rooms;
 mod sing;
 mod store;
+mod tray;
 mod update;
 mod welcome;
 mod widgets;
@@ -29,6 +30,7 @@ mod widgets;
 fn main() -> eframe::Result {
     update::exe();
     match std::env::args().nth(1).as_deref() { Some("--version") => { println!("Nyckel {}", update::VERSION); return Ok(()) } Some("--update") => std::process::exit(update::now()), _ => {} }
+    if !cfg!(feature = "capture") && tray::already() { return Ok(()) }
     let size = std::env::var("NYCKEL_SIZE").ok().and_then(|s| { let (w, h) = s.split_once('x')?; Some([w.parse().ok()?, h.parse().ok()?]) }).unwrap_or([1440.0, 900.0]);
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title("Nyckel").with_app_id("nyckel").with_icon(launch::icon()).with_inner_size(size).with_min_inner_size([980.0, 660.0]).with_clamp_size_to_monitor_size(!cfg!(feature = "capture")),

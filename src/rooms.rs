@@ -57,6 +57,10 @@ impl App {
         reached(); self.section(ui, v, &mut y, "Appearance");
         let r = self.setting(ui, v, &mut y, "Theme", "", x1); if let (Some(i), _) = segmented(ui, &v.p, &mut self.m, &th, Id::unique("set-tone"), r.right_center() - vec2(0.0, 22.0), &["Light", "Dark", "Match system"], match self.cfg.tone { Tone::Light => 0, Tone::Dark => 1, Tone::System => 2 }, live) { self.cfg.tone = [Tone::Light, Tone::Dark, Tone::System][i]; self.cfg.save() }
         let r = self.setting(ui, v, &mut y, "Less motion", "Turns off movement and drifting. Things change in place instead.", x1); if self.toggle_at(ui, v, "Less motion", r, self.cfg.reduce) { self.cfg.reduce = !self.cfg.reduce; self.m.reduce = self.cfg.reduce; self.cfg.save() }
+        if self.tray.can() {
+            let (name, note) = if cfg!(target_os = "macos") { ("Keep playing when closed", "Closing the window leaves Nyckel in the Dock and the music playing. Turn this off to quit instead.") } else { ("Close to the tray", "Closing the window leaves Nyckel by the clock and the music playing. Turn this off to quit instead.") };
+            let r = self.setting(ui, v, &mut y, name, note, x1); if self.toggle_at(ui, v, name, r, self.cfg.tray) { self.cfg.tray = !self.cfg.tray; self.tray.show(self.cfg.tray); self.cfg.save() }
+        }
         if crate::launch::appimage().is_some() { let r = self.setting(ui, v, &mut y, "Show in the app launcher", "Lists Nyckel with your other apps and follows this file if you move it.", x1); if self.toggle_at(ui, v, "Show in the app launcher", r, self.cfg.listed) { self.cfg.listed = !self.cfg.listed; crate::launch::keep(self.cfg.listed); self.cfg.save() } }
 
         self.section(ui, v, &mut y, "Sound");

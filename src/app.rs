@@ -1,5 +1,5 @@
 //! Application state: library, navigation, queue, and the per-frame loop that ties them together.
-use crate::{api::*, audio::{self, Audio, Cmd, Shared, Spectrum}, color::{Lab, Palette, Theme, alpha}, covers::{Covers, Size}, gl::{self, Field}, lyrics::Lyrics, media::{Ask, Media, Now}, motion::*, overlay::{Menu, Sheet}, store::{self, Config, Session, Tone}, update::{State, Updater, VERSION, newer}, welcome::Step, widgets::*};
+use crate::{api::*, audio::{self, Audio, Cmd, Shared, Spectrum}, color::{Lab, Palette, Theme, alpha}, covers::{Covers, Size}, gl::{self, Field}, lyrics::Lyrics, media::{Ask, Media, Now}, motion::*, overlay::{Menu, Sheet}, store::{self, Config, Session, Tone}, tray::Tray, update::{State, Updater, VERSION, newer}, welcome::Step, widgets::*};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use egui::*;
 use std::{collections::{HashMap, HashSet}, sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}}, thread, time::{Duration, Instant}};
@@ -111,11 +111,13 @@ pub struct View { pub r: Rect, pub a: f32, pub live: bool, pub old: bool, pub si
 
 pub struct App {
     pub ctx: Context, pub cfg: Config, pub m: Motion, pub now: f64, pub dt: f32, pub pal: Palette, pub th: Theme, pub win: Rect,
-    pub signed_in: bool, pub welcome: bool, pub login: Login, pub net: Net, pub covers: Covers, pub audio: Audio, pub media: Media, pub lib: Lib, sh: Arc<Shared>, kbps: Arc<AtomicU32>,
+    pub signed_in: bool, pub welcome: bool, pub login: Login, pub net: Net, pub covers: Covers, pub audio: Audio, pub media: Media, pub tray: Tray, asks: Receiver<Ask>, pub lib: Lib, sh: Arc<Shared>, kbps: Arc<AtomicU32>,
     pub stack: Vec<Page>, pub since: f64, pub prev: Option<(Page, f64, f64)>, pub scrolls: HashMap<Page, Scroll>, pub flying: Option<String>, pub hero: Option<Rect>,
     pub sort: usize, pub loved_only: bool, pub wall: Arc<Vec<Arc<Album>>>, pub wall_key: (usize, bool, usize, usize), pub reel: Spring, pub reel_to: f32, pub reel_drag: Option<(f32, f32)>, pub reel_seen: usize, pub reel_at: f64,
     pub queue: Vec<QItem>, pub qi: usize, pub uid: u64, pub playing: bool, pub shuffle: bool, pub repeat: Repeat, pub nexted: Option<String>, pub told: Option<String>, pub scrub: Option<f32>, pub cued: Option<f32>, pub sleep: Option<Sleep>, pub on_air: Option<(String, String)>, pub peaks: HashMap<String, (Arc<Vec<f32>>, f64)>, pub lyrics: Option<(String, Arc<Lyrics>)>, pub sing: bool, pub sing_y: Scroll, pub sing_free: Option<f64>, pub sing_was: f32, pub beat_t: f32, pub beat_n: u64, pub left_secs: (usize, usize, f32), pub spec: Spectrum,
     heard: Option<(String, f32)>, beat: Instant, saved: Instant, dirty: bool, title: String,
+    /// The window is closed to the tray, and the next close is meant for good.
+    away: bool, quitting: bool,
     pub stage: bool, pub stage_at: f64, pub queue_open: bool, pub queue_y: Scroll, pub drag: Option<(u64, f32)>, pub moving: Option<(String, f32, usize)>, pub search: Search, pub menu: Option<Menu>, pub sheet: Option<Sheet>, pub toast: Option<(String, f64)>,
     pub flow: f32, pub mouse: [f32; 4], pub float: Option<(String, f64)>, pub pending: Option<(Page, bool)>, pub pill: Rect, pub shown: Option<String>, pub left: Option<String>, pub muted: f32, silent: bool,
     /// Looks after updates, what it said last, and what is being shown about it since when and until when.
@@ -123,12 +125,18 @@ pub struct App {
     #[cfg(feature = "capture")] pub cap: crate::capture::Capture,
 }
 
+/// Whether a program can take its own window off the screen and put it back. Wayland has no way to do either.
+#[cfg(target_os = "linux")]
+fn hides(cc: &eframe::CreationContext<'_>) -> bool { use raw_window_handle::{HasDisplayHandle, RawDisplayHandle}; !cc.display_handle().is_ok_and(|d| matches!(d.as_raw(), RawDisplayHandle::Wayland(_))) }
+#[cfg(not(target_os = "linux"))]
+fn hides(_: &eframe::CreationContext<'_>) -> bool { true }
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> App {
         let ctx = cc.egui_ctx.clone(); ctx.set_fonts(fonts()); ctx.options_mut(|o| o.zoom_with_keyboard = true);
         let cfg = Config::load(); let silent = std::env::var_os("NYCKEL_SILENT").is_some(); let pal = Palette::default(); let server = cfg.server().cloned(); let signed_in = server.is_some();
-        let kbps = Arc::new(AtomicU32::new(cfg.kbps)); let api = Api::new(server.unwrap_or_default(), cfg.device.clone(), kbps.clone()); let sh = Shared::new(); let mut m = Motion::default(); m.reduce = cfg.reduce; let t = Instant::now();
-        let mut a = App { net: Net::new(api.clone(), ctx.clone()), covers: Covers::new(api.clone(), ctx.clone()), audio: Audio::start(api.clone(), ctx.clone(), silent, sh.clone()), media: Media::start(ctx.clone(), sh.clone()), sh, kbps, th: Theme::new(&pal, 1.0), pal, m, now: 0.0, dt: 0.0, win: Rect::ZERO, signed_in, welcome: !signed_in, login: Login { first: !signed_in, ..Default::default() }, lib: Lib::default(), stack: vec![Page::Home], since: 0.0, prev: None, scrolls: HashMap::new(), flying: None, hero: None, sort: 0, loved_only: false, wall: Arc::default(), wall_key: (9, false, 0, 0), reel: Spring::at(0.0), reel_to: 0.0, reel_drag: None, reel_seen: 0, reel_at: 0.0, queue: vec![], qi: 0, uid: 0, playing: false, shuffle: false, repeat: Repeat::Off, nexted: None, told: None, scrub: None, cued: None, sleep: None, on_air: None, peaks: HashMap::new(), lyrics: None, sing: false, sing_y: Scroll::default(), sing_free: None, sing_was: 0.0, beat_t: 0.0, beat_n: 0, left_secs: (0, 0, 0.0), spec: Spectrum::default(), heard: None, beat: t, saved: t, dirty: false, title: String::new(), stage: false, stage_at: 0.0, queue_open: false, queue_y: Scroll::default(), drag: None, moving: None, search: Search::default(), menu: None, sheet: None, toast: None, flow: 0.0, mouse: [0.5, 0.5, 0.0, 0.0], float: None, pending: None, pill: Rect::NOTHING, shown: None, left: None, muted: 0.6, silent, up: Updater::start(ctx.clone(), cfg.fresh), up_was: State::Idle, notice: None, cfg, ctx,
+        let kbps = Arc::new(AtomicU32::new(cfg.kbps)); let api = Api::new(server.unwrap_or_default(), cfg.device.clone(), kbps.clone()); let sh = Shared::new(); let mut m = Motion::default(); m.reduce = cfg.reduce; let t = Instant::now(); let (ask, asks) = unbounded(); let hides = hides(cc);
+        let mut a = App { net: Net::new(api.clone(), ctx.clone()), covers: Covers::new(api.clone(), ctx.clone()), audio: Audio::start(api.clone(), ctx.clone(), silent, sh.clone()), media: Media::start(ctx.clone(), sh.clone(), ask.clone(), hides), tray: Tray::start(ctx.clone(), ask, cfg.tray, hides), asks, away: false, quitting: false, sh, kbps, th: Theme::new(&pal, 1.0), pal, m, now: 0.0, dt: 0.0, win: Rect::ZERO, signed_in, welcome: !signed_in, login: Login { first: !signed_in, ..Default::default() }, lib: Lib::default(), stack: vec![Page::Home], since: 0.0, prev: None, scrolls: HashMap::new(), flying: None, hero: None, sort: 0, loved_only: false, wall: Arc::default(), wall_key: (9, false, 0, 0), reel: Spring::at(0.0), reel_to: 0.0, reel_drag: None, reel_seen: 0, reel_at: 0.0, queue: vec![], qi: 0, uid: 0, playing: false, shuffle: false, repeat: Repeat::Off, nexted: None, told: None, scrub: None, cued: None, sleep: None, on_air: None, peaks: HashMap::new(), lyrics: None, sing: false, sing_y: Scroll::default(), sing_free: None, sing_was: 0.0, beat_t: 0.0, beat_n: 0, left_secs: (0, 0, 0.0), spec: Spectrum::default(), heard: None, beat: t, saved: t, dirty: false, title: String::new(), stage: false, stage_at: 0.0, queue_open: false, queue_y: Scroll::default(), drag: None, moving: None, search: Search::default(), menu: None, sheet: None, toast: None, flow: 0.0, mouse: [0.5, 0.5, 0.0, 0.0], float: None, pending: None, pill: Rect::NOTHING, shown: None, left: None, muted: 0.6, silent, up: Updater::start(ctx.clone(), cfg.fresh), up_was: State::Idle, notice: None, cfg, ctx,
             #[cfg(feature = "capture")] cap: crate::capture::Capture::from_env() };
         if crate::launch::keep(a.cfg.listed) { a.note("Nyckel is now in your app launcher") } if signed_in { a.connect(api) }
         if a.cfg.seen != VERSION { if a.up.is_some() && newer(VERSION, if a.cfg.seen.is_empty() { "0.0.0" } else { &a.cfg.seen }) { a.tell(State::Updated) } a.cfg.seen = VERSION.into(); a.cfg.save() } a
@@ -280,7 +288,15 @@ impl App {
     /// Passes on what the updater did. What it does by itself stays quiet until it is done.
     fn heed(&mut self) { let Some(u) = &self.up else { return }; let s = u.state(); if s == self.up_was { return } let tell = match &s { State::Ready(_) | State::Offer(_) | State::Failed(Some(_), _) => true, State::Fetching(_) => !u.quiet(), _ => false }; self.up_was = s.clone(); if tell { self.tell(s) } }
     /// Closes Nyckel the usual way, and opens it again as the new version.
-    pub fn restart(&mut self) { crate::update::AGAIN.store(true, Relaxed); self.ctx.send_viewport_cmd(ViewportCommand::Close) }
+    pub fn restart(&mut self) { crate::update::AGAIN.store(true, Relaxed); self.quit() }
+    fn quit(&mut self) { self.quitting = true; self.ctx.send_viewport_cmd(ViewportCommand::Close) }
+    /// Takes the window off the screen and keeps playing. A second close, with nothing on the screen to close, is for good.
+    fn closing(&mut self) {
+        if self.quitting || self.away || !self.cfg.tray || !self.tray.there() { return } self.ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        if cfg!(target_os = "macos") { crate::tray::hide() } else { self.away = true; self.ctx.send_viewport_cmd(ViewportCommand::Visible(false)) }
+        if !self.cfg.hinted { self.cfg.hinted = true; self.tray.hint() } self.save_session(true); self.cfg.save()
+    }
+    fn raise(&mut self) { if std::mem::take(&mut self.away) { self.ctx.send_viewport_cmd(ViewportCommand::Visible(true)) } self.ctx.send_viewport_cmd(ViewportCommand::Minimized(false)); self.ctx.send_viewport_cmd(ViewportCommand::Focus) }
     pub fn note(&mut self, s: impl Into<String>) { self.toast = Some((s.into(), self.now)) }
     pub fn loved(&self, id: &str, was: bool) -> bool { self.lib.stars.get(id).copied().unwrap_or(was) }
     pub fn starred(&self, s: &Song) -> bool { self.loved(&s.id, s.starred) }
@@ -399,9 +415,9 @@ impl App {
     /// Listens to the desktop's media controls and keeps them up to date.
     fn desk(&mut self) {
         if let Some(t) = self.cued { self.audio.sh.park(t) }
-        while let Ok(a) = self.media.rx.try_recv() {
+        while let Ok(a) = self.asks.try_recv() {
             match a {
-                Ask::Raise => { self.ctx.send_viewport_cmd(ViewportCommand::Minimized(false)); self.ctx.send_viewport_cmd(ViewportCommand::Focus) } Ask::Quit => self.ctx.send_viewport_cmd(ViewportCommand::Close),
+                Ask::Raise => self.raise(), Ask::Lost => if self.away { self.raise() }, Ask::Quit => self.quit(),
                 Ask::Play => if !self.playing { self.toggle() }, Ask::Pause => if self.playing { self.toggle() }, Ask::Toggle => self.toggle(), Ask::Stop => { if self.playing { self.toggle() } self.seek(0.0) } Ask::Next => self.next(), Ask::Prev => self.prev(),
                 Ask::Skip(d) => { let t = self.at() + d; if self.song().is_some_and(|s| s.live.is_empty() && t >= s.secs) { self.next() } else { self.seek(t) } } Ask::Goto(u, t) => if self.queue.get(self.qi).is_some_and(|q| q.uid == u && t >= 0.0 && t <= q.song.secs) { self.seek(t) },
                 Ask::Volume(v) => { self.set_volume(v); self.cfg.save() } Ask::Shuffle(on) => if on != self.shuffle { self.toggle_shuffle() }, Ask::Loop(r) => { self.repeat = r; self.nexted = None }
@@ -417,7 +433,7 @@ impl App {
             // Stations send "Artist - Title" as one string.
             (n.title, n.artist) = match air { Some((_, t)) => { n.album = s.title.clone(); t.split_once(" - ").map_or_else(|| (t.clone(), s.title.clone()), |(a, t)| (t.trim().to_owned(), a.trim().to_owned())) } None => (s.title.clone(), s.artist.clone()) };
         }
-        let title = if n.uid > 0 && n.playing { format!("{} by {}", n.title, n.artist) } else { "Nyckel".into() }; if title != self.title { self.title = title.clone(); self.ctx.send_viewport_cmd(ViewportCommand::Title(title)) } self.media.update(n);
+        let title = if n.uid > 0 && n.playing { format!("{} by {}", n.title, n.artist) } else { "Nyckel".into() }; if title != self.title { self.title = title.clone(); self.ctx.send_viewport_cmd(ViewportCommand::Title(title)) } self.tray.update(&n); self.media.update(n);
     }
 
     // ---- frame ---------------------------------------------------------------------------------
@@ -497,8 +513,8 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) { let quiet = self.net.open == 0 && self.covers.busy == 0; self.cap.feed(raw, quiet) }
 
     /// Runs before every frame, and keeps running while the window is hidden, so the queue moves on and
-    /// media keys work with the window minimised.
-    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) { self.now = ctx.input(|i| i.time); self.poll(); self.follow(); self.desk(); if self.playing { ctx.request_repaint_after_secs(1.0) } else if self.dirty { ctx.request_repaint_after_secs(2.5) } }
+    /// media keys work with the window minimised or closed to the tray.
+    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) { self.now = ctx.input(|i| i.time); if ctx.input(|i| i.viewport().close_requested()) { self.closing() } self.poll(); self.follow(); self.desk(); if self.playing { ctx.request_repaint_after_secs(1.0) } else if self.dirty { ctx.request_repaint_after_secs(2.5) } }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let (now, dt, focused) = ui.input(|i| (i.time, i.stable_dt, i.focused)); self.now = now; self.dt = dt.min(0.05); self.win = ui.ctx().viewport_rect(); ui.set_clip_rect(self.win);
@@ -535,7 +551,7 @@ impl eframe::App for App {
         // paused or unfocused window doesn't draw at all (bar a slow tick for the clock).
         if self.m.moving || self.prev.is_some() { ui.ctx().request_repaint() } else if self.playing && focused || audible { ui.ctx().request_repaint_after_secs(if self.stage { 1.0 / 60.0 } else { 1.0 / 30.0 }) } else if self.playing { ui.ctx().request_repaint_after_secs(1.0) }
     }
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { self.leave(); self.cfg.save() }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { self.tray.stop(); self.leave(); self.cfg.save() }
 }
 impl App { fn drift(&mut self) -> f32 { let id = Id::unique("drift"); let x = self.ctx.data_mut(|d| { let t = d.get_temp_mut_or(id, 7.0f32); *t += self.dt * self.flow; *t }); x } }
 
