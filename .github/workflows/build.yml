@@ -248,12 +248,15 @@ jobs:
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           function Shot($f) { $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $i.Save("$PWD\$f") }
           # This test machine has no graphics card, so the first start has to say so instead of closing without a word.
-          Start-Process $link; Start-Sleep 8; Shot shot-no-graphics.png
-          $p = Get-Process nyckel -ErrorAction SilentlyContinue; if (!$p) { throw 'closed without saying why' }; "without graphics: $($p.MainWindowTitle)"; Stop-Process $p; Start-Sleep 1
-          # Then Mesa draws in software. It is not part of the download.
+          # A file named like one of Windows' own libraries lies beside it, as one could in Downloads. Nyckel has to leave it alone.
+          Set-Content "$app\opengl32.dll" 'not a library'; Start-Process $link; Start-Sleep 8; Shot shot-no-graphics.png
+          $p = Get-Process nyckel -ErrorAction SilentlyContinue; if (!$p) { throw 'closed without saying why' }; "without graphics: $($p.MainWindowTitle)"; if ($p.MainWindowTitle -ne 'Nyckel') { throw 'it took the library beside it' }; Stop-Process $p; Start-Sleep 1; Remove-Item "$app\opengl32.dll"
+          # Then Mesa draws in software, set up for all of Windows like the driver of a graphics card. It is not part of the download.
           curl.exe -fsSL --retry 3 -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.2/mesa3d-26.3.2-release-msvc.7z
           if ((Get-FileHash mesa.7z).Hash -ne 'c84f03ab5732298821e9d72c9d459f5301a1f1a98ce9a195f0e5fabfc8056d08') { throw 'unexpected file' }
-          7z e -y -bso0 mesa.7z x64/opengl32.dll x64/libgallium_wgl.dll x64/dxil.dll "-o$app"; Get-ChildItem $app | Format-Table Name, Length
+          7z e -y -bso0 mesa.7z x64/libgallium_wgl.dll -omesa; Copy-Item mesa\libgallium_wgl.dll "$env:SystemRoot\System32\mesadrv.dll"
+          $gl = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers\MSOGL'; [void](New-Item $gl -Force); Set-ItemProperty $gl DLL mesadrv.dll
+          foreach ($v in @{ DriverVersion = 1; Flags = 1; Version = 2 }.GetEnumerator()) { Set-ItemProperty $gl $v.Key $v.Value -Type DWord }; Get-ChildItem $app | Format-Table Name, Length
           $env:GALLIUM_DRIVER = 'llvmpipe'; $env:RUST_BACKTRACE = '1'
           Start-Process $link; Start-Sleep 12; Shot shot.png
           $p = Get-Process nyckel -ErrorAction SilentlyContinue
@@ -265,8 +268,9 @@ jobs:
           if ($p.MainWindowTitle -notlike 'Nyckel*') { throw 'no window' }
           # Closing the window leaves it by the clock. Starting it again brings the same one back.
           # The window library keeps a window of its own that nobody can see but that counts as visible, so this looks at Nyckel's.
-          Add-Type -Namespace Win -Name Dow -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w); [DllImport("user32.dll")] public static extern IntPtr FindWindow(string c, IntPtr t); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);'
+          Add-Type -Namespace Win -Name Dow -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w); [DllImport("user32.dll")] public static extern IntPtr FindWindow(string c, IntPtr t); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);'
           function Away($p) { $p.Refresh(); $script:w = $p.MainWindowHandle; if (!$p.MainWindowTitle -or ![Win.Dow]::IsWindowVisible($w)) { throw 'no window to close' }; [void]$p.CloseMainWindow(); Start-Sleep 3; if ($p.HasExited) { throw 'closing the window quit Nyckel' }; if ([Win.Dow]::IsWindowVisible($w)) { throw 'the window is still there' }; 'closed to the tray' }
+          if ([Win.Dow]::FindWindow('#32770', 'Nyckel') -ne [IntPtr]::Zero) { throw 'this is only the message about the graphics' }
           Away $p; Shot shot-tray.png; Start-Process $link; Start-Sleep 3; $q = @(Get-Process nyckel); if ($q.Count -ne 1 -or $q[0].Id -ne $p.Id -or ![Win.Dow]::IsWindowVisible($w)) { throw 'did not come back from the tray' }; Shot shot-back.png; 'and back'
           # What an installer or the uninstaller asks of it. This time it does quit, also from the tray.
           Away $p; $t = [Diagnostics.Stopwatch]::StartNew(); [void][Win.Dow]::PostMessage([Win.Dow]::FindWindow('NyckelTray', [IntPtr]::Zero), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); if (!$p.WaitForExit(10000)) { throw 'did not quit' }; "quit after $($t.ElapsedMilliseconds) ms"; Start-Sleep 1
