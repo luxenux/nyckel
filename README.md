@@ -11,7 +11,7 @@ Nyckel plays music from [Navidrome](https://www.navidrome.org), [Jellyfin](https
 | System | Download | Then |
 | --- | --- | --- |
 | **Windows** 10 or 11 | [Nyckel-Setup.exe](https://github.com/luxenux/nyckel/releases/latest/download/Nyckel-Setup.exe) | Run it. Nyckel is in the Start menu. |
-| **macOS** 11 or later | [Nyckel.dmg](https://github.com/luxenux/nyckel/releases/latest/download/Nyckel.dmg) | Drag Nyckel onto Applications. It runs on Apple and Intel chips. |
+| **macOS** | Coming soon | It is still being built and tested. |
 | **Any Linux** | [Nyckel-x86_64.AppImage](https://github.com/luxenux/nyckel/releases/latest/download/Nyckel-x86_64.AppImage) | Allow it to run (see below) and open it. It adds itself to your app launcher. |
 | **Debian 12, Ubuntu 22.04, Mint 21** or later | [nyckel_amd64.deb](https://github.com/luxenux/nyckel/releases/latest/download/nyckel_amd64.deb) | `sudo apt install ./nyckel_amd64.deb` |
 | **Fedora** | [nyckel.x86_64.rpm](https://github.com/luxenux/nyckel/releases/latest/download/nyckel.x86_64.rpm) | `sudo dnf install ./nyckel.x86_64.rpm` |
