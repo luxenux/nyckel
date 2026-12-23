@@ -65,12 +65,12 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 ## Screenshots
 
 <p align="center">
-  <img src="media/home-light.webp" width="49%" alt="The home page in light colours">
+  <img src="media/home-light.webp" width="49%" alt="The home page in light colours, with a greeting beside the newest album">
   <img src="media/album-dark.webp" width="49%" alt="An album in dark colours">
   <img src="media/player-light.webp" width="49%" alt="The player with its waveform and lyrics">
   <img src="media/lyrics-dark.webp" width="49%" alt="Japanese lyrics with their pronunciation and translation">
   <img src="media/genres-dark.webp" width="49%" alt="A wall of genres">
-  <img src="media/queue-light.webp" width="49%" alt="The queue beside the home page">
+  <img src="media/queue-light.webp" width="49%" alt="The queue beside the home page, with songs Smart DJ picked">
   <img src="media/year-dark.webp" width="49%" alt="The minutes you listened this year">
   <img src="media/year-light.webp" width="49%" alt="A year in music on one card, ready to save as a picture">
   <img src="media/equalizer-dark.webp" width="98.5%" alt="The ten-band equalizer in Settings">
