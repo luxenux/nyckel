@@ -1,8 +1,8 @@
-"""The ad's soundtrack, made from sines and noise. 120 beats a minute, D Dorian, 58 seconds. Writes score.wav."""
+"""The ad's soundtrack, made from sines and noise. 120 beats a minute, D Dorian, 74 seconds. Writes score.wav."""
 import numpy as np, sys, os
 from scipy.signal import fftconvolve, butter, sosfilt, sosfiltfilt
 from scipy.io import wavfile
-SR, LEN = 48000, 58.0; N = int(SR * LEN); rng = np.random.default_rng(7); BEAT = .5
+SR, LEN = 48000, 74.0; N = int(SR * LEN); rng = np.random.default_rng(7); BEAT = .5
 stem = lambda: np.zeros((N + SR * 4, 2)); drums, bass, pad, lead, pluck, fx = (stem() for _ in range(6)); wet = stem()
 hz = lambda m: 440 * 2 ** ((m - 69) / 12); db = lambda x: 10 ** (x / 20); noise = lambda n: rng.standard_normal(n)
 OFF = 0. # added to every time from here on, so later sections keep their own
@@ -99,6 +99,12 @@ for t, d, c in ((6, 2, 'Dm'), (8, 1, 'F'), (9, 1, 'F'), (10, 2, 'C')): groove(t,
 hook(6, 'Dm'); hook(8, 'F'); hook(10, 'C'); put(fx, 6.4, whoosh(.5, 500, 2400, .10, .5)); put(fx, 7.65, whoosh(.7, 800, 6500, .24, .45), send=.2); hit(9, .7, 1.6); put(fx, 8.6, whoosh(.8, 300, 3500, .28, .5), send=.2)
 for i in range(22): put(fx, 9.1 + 1.0 * (i / 22) ** 1.7, tock(.13, 2200 + i * 30), pan=(-.4, .4)[i % 2])
 put(fx, 11.1, whoosh(.95, 200, 5000, .42, .95), send=.2)
+# four seconds of search: a key for every letter, a pair that comes the wrong way round and is right anyway
+hit(12, .85, 1.8); groove(12, 14, ROOT['Bb'], .85, claps=False); groove(14, 16, ROOT['C'], roll=True); pads(12, 2, 'Bb', .36, 1200, .05); pads(14, 2, 'C', .42, 2000, .05); put(fx, 12.02, whoosh(.45, 500, 2400, .12, .5))
+for i, (o, m) in enumerate(zip((.5, .625, .75, 1, 1.25, 1.375, 1.5, 1.75), (70, 74, 77, 74, 77, 82, 81, 77))): put(pluck, 12 + o, key(m, 1.1, .55), pan=-.4 + .1 * i, send=.3); put(fx, 12 + o, tock(.34, 1300 + 90 * i), pan=-.3 + .08 * i); put(fx, 12 + o, press(.16))
+hit(14, .7, 1.5); arp(14, 16, 'C', .2)
+for t, d, m in ((14, .23, 79), (14.25, .23, 76), (14.5, .7, 84), (15.25, .24, 83), (15.5, .45, 79)): put(lead, t, bow(m, d, .46, att=.03), send=.4)
+put(fx, 14.75, tock(.42, 1500), send=.1); put(fx, 14.75, press(.3)); put(fx, 15.05, whoosh(.98, 220, 5000, .40, .95), send=.2); OFF = 4.
 # 12 to 18: a line you could sing, one note a word
 hit(12, .7, 1.6); pads(12, 2, 'Dm', .42, 1100, .05); pads(14, 2, 'F', .42, 1500); pads(16, 2, 'G', .42, 1900)
 for t, d, m in ((12.5, .48, 69), (13, .46, 74), (13.5, .24, 76), (13.75, .24, 77), (14, .95, 81), (15, .5, 79), (15.5, .5, 77), (16, 1, 74), (17, .5, 71), (17.5, .45, 79)): put(lead, t, bow(m, d, .62, att=.035), send=.42); put(lead, t, bow(m - 12, d, .22, att=.05), send=.3)
@@ -128,7 +134,24 @@ hit(28, .55, 1.4); groove(28, 30, ROOT['Dm'], roll=True); groove(30, 32, ROOT['G
 for i, m in enumerate([50, 57, 62, 65, 69, 74, 77, 81, 86, 93]): put(pluck, 28 + i * .125, key(m, 1.5, .62), pan=-.6 + 1.2 * i / 9, send=.3); put(fx, 28 + i * .125, press(.3))
 put(fx, 29.05, whoosh(.55, 300, 4200, .26, .82), send=.2); hit(29.5, .8, 1.6)
 for t in (30, 30.5, 31): put(fx, t, tock(.42, 1500), send=.08); put(fx, t, press(.2))
-put(fx, 31.45, whoosh(.6, 3500, 200, .30, .9), send=.2); put(fx, 31.0, riser(1.0, 57, .18), send=.15); OFF = 4.
+put(fx, 31.45, whoosh(.6, 3500, 200, .30, .9), send=.2); put(fx, 31.0, riser(1.0, 57, .18), send=.15)
+# six seconds of looking back. A softer beat, the numbers running up, a page on every bar
+hit(32, .9, 2.); groove(32, 34, ROOT['F'], .8, claps=False); groove(34, 35, ROOT['C'], .9); groove(35, 36, ROOT['Bb'], .9); groove(36, 38, ROOT['C'], roll=True); pads(32, 2, 'F', .46, 1700, .05); pads(34, 1, 'C', .42, 2000, .05); pads(35, 1, 'Bb', .42, 2000, .05); pads(36, 2, 'C', .46, 2600, .05)
+for i in range(26): put(fx, 32.3 + 1.35 * (i / 26) ** 1.5, tock(.12, 1500 + 45 * i), pan=(-.35, .35)[i % 2])
+for t, d, m in ((32, .7, 77), (32.75, .24, 79), (33, .95, 81), (34, .7, 79), (34.75, .24, 76), (35, .45, 74), (35.5, .45, 77), (36, .24, 79), (36.25, .24, 81), (36.5, 1.1, 84)): put(lead, t, bow(m, d, .46, att=.035), send=.42); put(lead, t, bow(m - 12, d, .20, att=.05), send=.3)
+arp(32, 34, 'F', .16); arp(36, 38, 'C', .2)
+for t, m in ((34, 72), (35, 70), (36, 72)): put(fx, t - .12, whoosh(.3, 700, 3600, .16, .5), send=.2); put(fx, t, press(.4)); put(pluck, t, key(m + 12, 1.4, .45), send=.35)
+put(fx, 37.15, whoosh(.9, 260, 5000, .36, .94), send=.2)
+# six seconds on Discord. The card lands, the song changes, and a switch turns the band off and on again
+hit(38, 1., 2.); groove(38, 40, ROOT['Dm'], roll=True); groove(40, 41.5, ROOT['G'], roll=True); pads(38, 2, 'Dm', .44, 2200, .05); pads(40, 1.5, 'G', .44, 2200, .05); arp(38, 40, 'Dm'); hook(38, 'Dm', .46); put(fx, 38.72, whoosh(.3, 400, 2600, .18, .85)); put(fx, 39, press(.8), send=.15); hit(39, .4, 1.1)
+put(fx, 40.3, whoosh(.55, 900, 5200, .22, .5), send=.2)
+for t, d, m in ((40, .45, 74), (40.5, .24, 83), (40.75, .24, 81), (41, .45, 79)): put(lead, t, bow(m, d, .46, att=.03), send=.4)
+for i, m in enumerate((74, 79, 83, 86)): put(pluck, 40.5 + i * .0625, key(m, 1.3, .42), pan=-.3 + .2 * i, send=.35)
+groove(41.5, 42.5, ROOT['Bb'], roll=True); pads(41.5, 1., 'Bb', .44, 2400, .02); put(lead, 41.5, bow(77, .95, .5), send=.4); hit(42, .7, 1.4)
+put(fx, 42.5, tock(.62, 1050), send=.1); put(fx, 42.5, press(.7)); put(pad, 42.5, filt(chord([48, 60, 64, 67], .5, 420, .02, .06, .5), None, 420))
+put(fx, 43, tock(.62, 1700), send=.1); put(fx, 43, press(.8)); hit(43, 1.05, 1.8); pads(43, 1., 'C', .56, 3000, .01); put(lead, 43, bow(79, .9, .6), send=.45); put(lead, 43, bow(67, .9, .4), send=.35); put(bass, 43, low(ROOT['C'], .8, .8, .6))
+for i in range(4): put(drums, 43 + i * .25, hat(.6, .05), pan=(-.3, .3)[i % 2]); put(drums, 43.5 + i * .125, stomp(.3 + .12 * i))
+put(fx, 43.2, riser(.8, 57, .20), send=.15); put(fx, 43.45, whoosh(.6, 3500, 200, .30, .9), send=.2); OFF = 20.
 # 28 to 34: Rust
 put(drums, 28, stomp(1.), send=.15); put(drums, 28.5, stomp(1.1), send=.15); put(fx, 28.35, riser(.65, 50, .26)); hit(29, 1.45, 3.2); kicks.append((28, .8)); kicks.append((28.5, .8))
 for t, d, m in ((28, .4, 38), (28.5, .4, 41), (29, .9, 26)): put(bass, t, low(m, d, .85, .9))
@@ -147,7 +170,7 @@ for t in (34, 34.3, 35.5, 35.8, 36.5, 36.8): put(drums, t, kick(.34 if t % 1 < .
 for t, c, m in ((37.75, 'Bb', 74), (38.25, 'C', 76), (38.75, 'Dm', 81)): hit(t, .8 if c != 'Dm' else 1.2, 1.8); pads(t, .42 if c != 'Dm' else 1.2, c, .6, 2400 if c != 'Dm' else 4200, .01); put(lead, t, bow(m, .42 if c != 'Dm' else 1.2, .6), send=.45); put(lead, t, bow(m - 12, .42 if c != 'Dm' else 1.2, .42), send=.35); put(bass, t, low(ROOT[c], .4 if c != 'Dm' else 1.1, .75, .5))
 put(fx, 39, riser(1.0, 62, .24), send=.2); [put(drums, 39.25 + i * .125, clap(.16 + .07 * i), send=.1) for i in range(6)]
 # 40 to 48: every feature is a key
-SC = [62, 65, 69, 72, 74, 77, 65, 69, 72, 74, 77, 81, 67, 71, 74, 76, 79, 83, 69, 72, 76, 79, 81, 84]; hit(40, .9, 1.8)
+SC = [62, 65, 69, 72, 74, 77, 65, 69, 72, 74, 77, 81, 67, 71, 74, 76, 79, 83, 69, 72, 76, 79, 81, 84, 72, 76, 79, 81, 84, 88]; hit(40, .9, 1.8)
 for i, m in enumerate(SC): put(pluck, 40 + i * .125, key(m, 1.2, .62), pan=-.6 + 1.2 * (i % 6) / 5, send=.3); put(fx, 40 + i * .125, press(.20))
 for t, c in ((40, 'Dm'), (42, 'F')): groove(t, t + 2, ROOT[c], .9, hats=t > 41); pads(t, 2, c, .3)
 hook(42, 'F', .34, 0); put(fx, 43.2, whoosh(.9, 300, 5500, .34, .88), send=.2); hit(44, 1.0)
@@ -176,20 +199,20 @@ HZ = [31.25 * 2 ** i for i in range(10)]
 def bands(t):
     """What the ten faders say at second t, in decibels. The presets are the app's own, a little stronger."""
     curve, bass, voice, bright = [6, 4.5, 2, -1.5, -3, -1, 2.5, 4.5, 5.5, 4], [6, 5.5, 4, 2, 0, 0, 0, 0, 0, 0], [-5, -4, -2, 0, 2, 3, 3.5, 2, 0, -1], [-1, -1, 0, 0, 0, 1, 2, 3.5, 4.5, 5]
-    if t < 28 or t > 31.95: return np.zeros(10)
-    a = np.array([-30 + (30 + c) * np.clip((t - 28 - i * .125) / .05, 0, 1) for i, c in enumerate(curve)]); steps = [(30, bass), (30.5, voice), (31, bright), (31.7, [0] * 10)]
-    for at, g in steps: a = a + (np.array(g) * 1.7 - a) * np.clip((t - at) / (.05 if at < 31.5 else .25), 0, 1)
+    if t < 32 or t > 35.95: return np.zeros(10)
+    a = np.array([-30 + (30 + c) * np.clip((t - 32 - i * .125) / .05, 0, 1) for i, c in enumerate(curve)]); steps = [(34, bass), (34.5, voice), (35, bright), (35.7, [0] * 10)]
+    for at, g in steps: a = a + (np.array(g) * 1.7 - a) * np.clip((t - at) / (.05 if at < 35.5 else .25), 0, 1)
     return a
-trim = lambda t: 10 ** (np.interp(t, [27.98, 28, 31.75, 31.95], [0, -3.6, -3.6, 0]) / 20) # boosts are made up for, as in the app
+trim = lambda t: 10 ** (np.interp(t, [31.98, 32, 35.75, 35.95], [0, -3.6, -3.6, 0]) / 20) # boosts are made up for, as in the app
 def shaped(x, t0, t1, size=2048):
     """Runs a stretch of the mix through those faders."""
     h = size // 4; w = np.sqrt(np.hanning(size + 1)[:-1] / 2); i0, i1 = int(t0 * SR), int(t1 * SR); seg = np.pad(x[i0 - size:i1 + size], ((0, size), (0, 0))); o = np.zeros_like(seg); fr = np.log2(np.maximum(np.fft.rfftfreq(size, 1 / SR), 20))
     for i in range(0, len(seg) - size, h): g = 10 ** (np.interp(fr, np.log2(HZ), bands((i0 - size + i + size / 2) / SR)) / 20) * trim((i0 - size + i + size / 2) / SR); o[i:i + size] += np.fft.irfft(np.fft.rfft(seg[i:i + size] * w[:, None], axis=0) * g[:, None], axis=0) * w[:, None]
     y = x.copy(); y[i0:i1] = o[size:size + i1 - i0]; return y
-home = np.clip((t - 51.9) / .05, 0, 1)[:, None]; lead = lead + (ringing(lead * (1 - home), (62, 64, 65, 67, 69, 71, 72, 74, 76, 77, 81)) * np.clip((52.4 - t) / .5, 0, 1)[:, None] + ringing(lead * home, (62, 64, 66, 69, 71, 74, 76, 78, 81))) * .20; D = duck[:, None]; S = {'drums': drums * .66 + filt(drums, 5000) * .9, 'bass': filt(bass, 34) * D * .40, 'pad': pad * D * .92 + filt(pad, 2200) * D * .8, 'lead': filt(lead, 160) * (.45 + .55 * D) * .60 + filt(lead, 3200) * .55, 'pluck': pluck * (.4 + .6 * D) * .60 + filt(pluck, 3000) * .4, 'fx': filt(fx, 32) * .56 + filt(fx, 3500) * .35, 'room': filt(room(wet), 180) * (.3 + .7 * D) * .62}
+home = np.clip((t - 67.9) / .05, 0, 1)[:, None]; lead = lead + (ringing(lead * (1 - home), (62, 64, 65, 67, 69, 71, 72, 74, 76, 77, 81)) * np.clip((68.4 - t) / .5, 0, 1)[:, None] + ringing(lead * home, (62, 64, 66, 69, 71, 74, 76, 78, 81))) * .20; D = duck[:, None]; S = {'drums': drums * .66 + filt(drums, 5000) * .9, 'bass': filt(bass, 34) * D * .40, 'pad': pad * D * .92 + filt(pad, 2200) * D * .8, 'lead': filt(lead, 160) * (.45 + .55 * D) * .60 + filt(lead, 3200) * .55, 'pluck': pluck * (.4 + .6 * D) * .60 + filt(pluck, 3000) * .4, 'fx': filt(fx, 32) * .56 + filt(fx, 3500) * .35, 'room': filt(room(wet), 180) * (.3 + .7 * D) * .62}
 if len(sys.argv) > 1: [print(f'{k:6} {20 * np.log10(np.sqrt((v ** 2).mean()) + 1e-9):6.1f} dB') for k, v in S.items()]
-mix = shaped(sum(S.values())[:N], 27.9, 32.1); mono = filt(mix.mean(1), None, 120, 2); side = (mix[:, 0] - mix[:, 1]) / 2; side = filt(side, 130); mid = mix.mean(1); mix = np.stack([mid + side, mid - side], 1)
-ride = np.interp(np.arange(N) / SR, [0, 2.5, 3.75, 5.2, 5.98, 6, 11.9, 12, 13.9, 14, 17.9, 18, 18.98, 19, 19.9, 20, 21.7, 21.75, 23.9, 24, 27.9, 28, 31.9, 32, 32.95, 33, 37.8, 38, 41.7, 41.75, 42.7, 42.75, 43.9, 44, 47.9, 48, 51.95, 52, 58], [0.62, 0.7, 0.8, 0.72, 0.9, 1, 1, 0.66, 0.72, 0.88, 0.88, 0.55, 0.55, 0.95, 0.8, 0.62, 0.82, 1.05, 0.9, 1, 1, 1, 1, 0.8, 0.8, 1.15, 1, 0.5, 0.5, 0.92, 0.92, 1.1, 1, 0.9, 0.98, 1.1, 1.1, 1, 1.05]); mix *= ride[:, None]; fade = np.ones(N); a, b = int(56.4 * SR), int(57.95 * SR); fade[a:b] = np.cos(np.linspace(0, np.pi / 2, b - a)) ** 1.3; fade[b:] = 0; mix *= fade[:, None]
+mix = shaped(sum(S.values())[:N], 31.9, 36.1); mono = filt(mix.mean(1), None, 120, 2); side = (mix[:, 0] - mix[:, 1]) / 2; side = filt(side, 130); mid = mix.mean(1); mix = np.stack([mid + side, mid - side], 1)
+ride = np.interp(np.arange(N) / SR, [0, 2.5, 3.75, 5.2, 5.98, 6, 11.9, 12, 12.4, 15.9, 16, 17.9, 18, 21.9, 22, 22.98, 23, 23.9, 24, 25.7, 25.75, 27.9, 28, 31.9, 32, 35.9, 36, 37.9, 38, 41.9, 42, 46.45, 46.5, 46.95, 47, 47.9, 48, 48.95, 49, 53.8, 54, 57.7, 57.75, 58.7, 58.75, 59.9, 60, 63.9, 64, 67.95, 68, 74], [0.62, 0.7, 0.8, 0.72, 0.9, 1, 1, 0.9, 0.86, 0.96, 0.66, 0.72, 0.88, 0.88, 0.55, 0.55, 0.95, 0.8, 0.62, 0.82, 1.05, 0.9, 1, 1, 1, 1, 0.92, 0.92, 0.98, 0.98, 1, 1, 0.62, 0.62, 1.1, 1.02, 0.8, 0.8, 1.15, 1, 0.5, 0.5, 0.92, 0.92, 1.1, 1, 0.9, 0.98, 1.1, 1.1, 1, 1.05]); mix *= ride[:, None]; fade = np.ones(N); a, b = int(72.4 * SR), int(73.95 * SR); fade[a:b] = np.cos(np.linspace(0, np.pi / 2, b - a)) ** 1.3; fade[b:] = 0; mix *= fade[:, None]
 def limit(x, ceil):
     from scipy.ndimage import maximum_filter1d, uniform_filter1d
     pk = np.abs(x).max(1); g = np.minimum(1, ceil / np.maximum(maximum_filter1d(pk, 2 * 240 + 1), 1e-9)); g = uniform_filter1d(g, 481); rel = g.copy(); return x * rel[:, None]
