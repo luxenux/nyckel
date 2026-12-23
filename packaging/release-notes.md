@@ -1,6 +1,6 @@
 Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers.
 
-**Fixed in 0.2.1:** some servers couldn't be added. Nyckel said "Your sign-in has expired" as soon as you typed the address, before you had signed in at all.
+**Fixed in 0.2.1:** some servers couldn't be added. Nyckel went back to the address and said "Your sign-in has expired", even the first time you signed in.
 
 **Which file do I need?**
 
