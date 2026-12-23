@@ -10,10 +10,12 @@ mod color;
 mod covers;
 mod diary;
 mod discord;
+mod dj;
 mod eq;
 mod find;
 mod gl;
 mod guard;
+mod hello;
 mod jellyfin;
 mod launch;
 #[cfg(test)]

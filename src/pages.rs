@@ -1,5 +1,5 @@
 //! The browsing screens.
-use crate::{api::*, app::*, color::{alpha, lerp}, covers::Size, motion::*, overlay::{Dialog, Thing}, widgets::*};
+use crate::{api::*, app::*, color::{alpha, lerp}, covers::Size, diary::Moment, hello::hello, motion::*, overlay::{Dialog, Thing}, widgets::*};
 use egui::*;
 use std::sync::Arc;
 
@@ -32,7 +32,7 @@ impl App {
         match page { Page::Home => self.home(ui, v), Page::Albums => self.albums(ui, v), Page::Artists => self.artists(ui, v), Page::Songs => self.songs(ui, v), Page::Genres => self.genres(ui, v), Page::Playlists => self.playlists(ui, v), Page::Radio => self.radio(ui, v), Page::Settings => self.settings(ui, v), Page::Genre(_) | Page::Artist(_) => self.album_and_songs(ui, v, page), Page::Album(_) | Page::List(_) => self.collection(ui, v, page), Page::Found(q) => self.found(ui, v, q) }
     }
     fn trouble(&mut self, ui: &Ui, v: &View, e: &str) {
-        let y = self.win.center().y - 70.0; text(&v.p, pos2(v.r.left(), y), Align2::LEFT_TOP, "Can't reach your library", 56.0, 860.0, self.th.text); text(&v.p, pos2(v.r.left(), y + 74.0), Align2::LEFT_TOP, e, 18.0, 430.0, self.th.text2); announce(ui, Id::unique("trouble"), Rect::from_min_size(pos2(v.r.left(), y), vec2(700.0, 100.0)), &format!("Can't reach your library. {e}"), true);
+        let y = self.win.center().y - 70.0; text(&v.p, pos2(v.r.left(), y), Align2::LEFT_TOP, "I can't reach your music", 56.0, 860.0, self.th.text); text(&v.p, pos2(v.r.left(), y + 74.0), Align2::LEFT_TOP, e, 18.0, 430.0, self.th.text2); announce(ui, Id::unique("trouble"), Rect::from_min_size(pos2(v.r.left(), y), vec2(700.0, 100.0)), &format!("I can't reach your music. {e}"), true);
         if pill_btn(ui, &v.p, &mut self.m, &self.th, Id::unique("retry"), pos2(v.r.left(), y + 118.0), "", "Try again", true, true).0.click { self.refresh() }
     }
     fn skeleton(&mut self, v: &View) {
@@ -47,7 +47,12 @@ impl App {
         let f = (v.r.height() * 0.36).clamp(230.0, 400.0); let small = f * 0.62; let gap = 34.0; let top = 56.0;
         let picks = self.lib.random.clone(); let list_n = picks.len().min(8); let invite = self.invited().filter(|_| !recent.is_empty()); let y1 = top + f + 176.0; let y2 = y1 + if invite.is_some() { 142.0 } else { 0.0 }; let y3 = y2 + if recent.is_empty() { 0.0 } else { 298.0 };
         let sy = self.scroll(ui, &Page::Home, v.r, y3 + 60.0 + list_n.div_ceil(2) as f32 * 64.0 + 150.0, v.live); let o = -sy; let th = self.th;
+        // Said once and then left standing, at most until the hour is over.
+        let time = Moment::now(); if self.lib.recalled && self.hello.as_ref().is_none_or(|h| h.0 != time.hour) { let last = if self.dj.fresh() && recent.is_empty() { None } else { Some(recent.first().map_or("", |a| a.name.as_str())) }; let (head, line) = hello(&time, self.mood, last); self.hello = Some((time.hour, head, line)) }
         if !items.is_empty() {
+            // Beside the big cover and above the small ones there is always room.
+            if let Some((_, head, line)) = self.hello.clone() { let e = self.m.from(Id::unique("hello-in"), 0.0, 1.0, SOFT).clamp(0.0, 1.0); let mut p = v.p.clone(); p.multiply_opacity(e); let x = v.r.left() + f + gap; let most = v.r.right() - x; let room = f - small; let size = (room * 0.36).clamp(28.0, 46.0); let wide = layout(&p, head, size, 840.0, th.text, f32::INFINITY, 1).size().x; let size = size * (most / wide).min(1.0); let y = top + o + (room - size * 1.2 - 34.0).max(0.0) * 0.42 + (1.0 - e) * 14.0;
+                let r = text(&p, pos2(x, y), Align2::LEFT_TOP, head, size, 840.0, th.text); text_in(&p, pos2(x + 1.0, r.bottom() + 4.0), Align2::LEFT_TOP, &line, 17.0, 440.0, th.text2, most); if !v.old { say(ui, Id::unique("hello"), Rect::from_min_size(pos2(x, y), vec2(most, size + 30.0)), Role::Label, &format!("{head} {line}")) } }
             let last = (items.len() - 1) as f32; let zone = Rect::from_min_max(pos2(v.r.left() - 60.0, top + o - 10.0), pos2(self.win.right(), top + f + o + 10.0));
             let h = sense(ui, Id::unique("reel"), zone, v.live, TOUCH);
             if v.live {
@@ -75,18 +80,18 @@ impl App {
             let a = &items[i]; let t = self.m.from(Id::unique("reel-text"), 0.0, 1.0, SOFT).clamp(0.0, 1.0); let mut p = v.p.clone(); p.multiply_opacity(t); let ty = floor + 40.0 + (1.0 - t) * 14.0;
             let c = pos2(v.r.left() + 34.0, floor + 80.0); if self.big_play(ui, &v.p, Id::unique("reel-play"), c, 68.0, false, v.live) { self.play_page(Page::Album(a.id.clone()), false) }
             let r = text_in(&p, pos2(v.r.left() + 92.0, ty), Align2::LEFT_TOP, &a.name, 54.0, 860.0, th.text, v.r.width() - 100.0); if !v.old { say(ui, Id::unique("page-title"), r, Role::Heading, &a.name) } self.link(ui, &p, pos2(r.left() + 2.0, r.bottom() + 2.0), &a.artist, 18.0, &a.artist_id, v.live, v.r.width() * 0.5);
-        } else { text(&v.p, pos2(v.r.left(), 110.0 + o), Align2::LEFT_TOP, "Your library is empty", 56.0, 860.0, th.text); text(&v.p, pos2(v.r.left(), 182.0 + o), Align2::LEFT_TOP, "Add music to the server and run a scan. New albums show up here first.", 17.0, 430.0, th.text2); }
+        } else { text(&v.p, pos2(v.r.left(), 110.0 + o), Align2::LEFT_TOP, "It's a little quiet in here", 56.0, 860.0, th.text); text(&v.p, pos2(v.r.left(), 182.0 + o), Align2::LEFT_TOP, "Add some music to your server and let it scan. I'll have it ready for you right here.", 17.0, 430.0, th.text2); }
         if let Some(year) = invite {
             let e = self.m.enter(v.since, 3); let mut p = v.p.clone(); p.multiply_opacity(e); let r = Rect::from_min_size(pos2(v.r.left() - 6.0, y1 - 8.0 + o + (1.0 - e) * 26.0), vec2(v.r.width() + 12.0, 104.0)); mould(&p, &th, r, 34.0, 0.9, 9.0);
-            let n = text(&p, r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, &year.to_string(), 54.0, 900.0, th.mark); let x = n.right() + 26.0; let head = text(&p, pos2(x, r.center().y - 13.0), Align2::LEFT_CENTER, "Your year in music", 21.0, 760.0, th.text); say(ui, Id::unique("home-year"), head, Role::Heading, &format!("{year}: your year in music")); text(&p, pos2(x, r.center().y + 15.0), Align2::LEFT_CENTER, "What you played most, and for how long.", 15.0, 440.0, th.text2);
-            let c = pos2(r.right() - 40.0, r.center().y); let w = pill_w(&p, "", "Look back", 48.0); if pill_btn(ui, &p, &mut self.m, &th, Id::unique("home-look"), pos2(c.x - 30.0 - w, c.y - 24.0), "", "Look back", true, v.live).0.click { self.look_back(year) } if round_btn(ui, &p, &mut self.m, &th, Id::unique("home-look-x"), "Put away", c, 36.0, ic::X, 15.0, th.text2, 0.0, None, v.live).click { self.cfg.past = year; self.cfg.save(); self.note("You can look back from Settings too") }
+            let n = text(&p, r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, &year.to_string(), 54.0, 900.0, th.mark); let x = n.right() + 26.0; let head = text(&p, pos2(x, r.center().y - 13.0), Align2::LEFT_CENTER, "Your year in music", 21.0, 760.0, th.text); say(ui, Id::unique("home-year"), head, Role::Heading, &format!("{year}: your year in music")); text(&p, pos2(x, r.center().y + 15.0), Align2::LEFT_CENTER, "All the songs that were there for you.", 15.0, 440.0, th.text2);
+            let c = pos2(r.right() - 40.0, r.center().y); let w = pill_w(&p, "", "Look back", 48.0); if pill_btn(ui, &p, &mut self.m, &th, Id::unique("home-look"), pos2(c.x - 30.0 - w, c.y - 24.0), "", "Look back", true, v.live).0.click { self.look_back(year) } if round_btn(ui, &p, &mut self.m, &th, Id::unique("home-look-x"), "Put away", c, 36.0, ic::X, 15.0, th.text2, 0.0, None, v.live).click { self.cfg.past = year; self.cfg.save(); self.note("No problem. It's in Settings whenever you feel like it") }
         }
         if !recent.is_empty() {
             text(&v.p, pos2(v.r.left(), y2 + o), Align2::LEFT_TOP, "Recently played", 24.0, 780.0, th.text); say(ui, Id::unique("home-recent"), Rect::from_min_size(pos2(v.r.left(), y2 + o), vec2(200.0, 28.0)), Role::Heading, "Recently played"); let s = 148.0; let n = ((v.r.width() + 24.0) / (s + 24.0)) as usize;
             for (i, a) in recent.iter().take(n).enumerate() { let e = self.m.enter(v.since, i + 4); let r = Rect::from_min_size(pos2(v.r.left() + i as f32 * (s + 24.0), y2 + o + 50.0 + (1.0 - e) * 26.0), Vec2::splat(s)); self.card(ui, v, &Page::Home, "recent", a, r, e) }
         }
         if list_n > 0 {
-            text(&v.p, pos2(v.r.left(), y3 + o), Align2::LEFT_TOP, "Random picks", 24.0, 780.0, th.text); say(ui, Id::unique("home-random"), Rect::from_min_size(pos2(v.r.left(), y3 + o), vec2(200.0, 28.0)), Role::Heading, "Random picks"); let w = (v.r.width() - 32.0) * 0.5; let half = list_n.div_ceil(2);
+            text(&v.p, pos2(v.r.left(), y3 + o), Align2::LEFT_TOP, "Picked for you", 24.0, 780.0, th.text); say(ui, Id::unique("home-random"), Rect::from_min_size(pos2(v.r.left(), y3 + o), vec2(200.0, 28.0)), Role::Heading, "Picked for you"); let w = (v.r.width() - 32.0) * 0.5; let half = list_n.div_ceil(2);
             for (i, s) in picks.iter().take(list_n).enumerate() { let r = Rect::from_min_size(pos2(v.r.left() - 10.0 + (i / half) as f32 * (w + 32.0), y3 + o + 48.0 + (i % half) as f32 * 64.0), vec2(w + 10.0, 60.0)); if self.mini_row(ui, v, "pick", i, s, r) { self.play_all(&picks, i, false) } }
         }
     }
@@ -101,7 +106,7 @@ impl App {
         let g = layout(p, s, size, 460.0, self.th.text2, max, 1); let r = Rect::from_min_size(at, g.size()); let id = Id::unique(("link", s, at.x as i32, size as i32)); let h = hit(ui, id, r, live && !artist.is_empty()); tag(ui, id, Role::Link, &format!("Go to {s}")); let o = self.m.flag(id, h.over, SNAP);
         p.galley_with_override_text_color(at, g, lerp(self.th.text2, self.th.text, o)); if o > 0.01 { p.hline(r.left()..=r.left() + r.width() * o, r.bottom() - 1.0, Stroke::new(1.0, self.th.text)); } if h.click { self.go(Page::Artist(artist.into()), None) } r
     }
-    pub fn play_page(&mut self, page: Page, mix: bool) { if let Some(t) = self.tracks(&page) { self.play_list(&t, mix) } else { self.pending = Some((page, mix)) } }
+    pub fn play_page(&mut self, page: Page, mix: bool) { if let Some(t) = self.tracks(&page) { self.play_whole(&page, &t, mix) } else { self.pending = Some((page, mix)) } }
 
     // ---- album cards & the grid ------------------------------------------------------------------
     #[allow(clippy::too_many_arguments)]
@@ -140,7 +145,7 @@ impl App {
         let sy = self.scroll(ui, &Page::Albums, v.r, hgt, v.live); let th = self.th; let r = self.heading(ui, v, sy, "Albums", &count(items.len(), "album")); let y = 52.0 - sy;
         let tight = v.r.width() < 1000.0; let (pick, sr) = segmented(ui, &v.p, &mut self.m, &th, Id::unique("sort"), pos2(v.r.right(), y + 18.0), &["Newest", "Title", "Artist", "Year"], self.sort, v.live); if let Some(i) = pick { self.sort = i } let hc = pos2(sr.left() - 36.0, y + 40.0); if round_btn(ui, &v.p, &mut self.m, &th, Id::unique("loved-only"), "Only favourites", hc, 44.0, ic::HEART, 19.0, th.text2, 0.86, Some(self.loved_only), v.live).click { self.loved_only = !self.loved_only }
         if !tight { let zr = Rect::from_min_size(pos2(hc.x - 176.0, y + 20.0), vec2(96.0, 40.0)); if zr.left() > r.right() + 150.0 { icon(&v.p, zr.left_center() - vec2(26.0, 0.0), ic::GRID_FOUR, 18.0, th.text2); icon(&v.p, zr.right_center() + vec2(26.0, 0.0), ic::SQUARE, 18.0, th.text2); let k = (self.cfg.zoom - 120.0) / 180.0; let (z, end) = slider(ui, &v.p, &mut self.m, &th, Id::unique("zoom"), "Cover size", &format!("{:.0}%", k * 100.0), zr, k, v.live); if let Some(z) = z { self.cfg.zoom = 120.0 + z * 180.0 } if end { self.cfg.save() } } }
-        if items.is_empty() { text(&v.p, pos2(v.r.left(), 186.0), Align2::LEFT_TOP, if self.loved_only { "No favourite albums yet" } else { "No albums yet" }, 34.0, 820.0, th.text); text(&v.p, pos2(v.r.left(), 234.0), Align2::LEFT_TOP, if self.loved_only { "Open an album and use its heart to keep it here." } else { "Add music to the server and run a scan." }, 16.0, 430.0, th.text2); }
+        if items.is_empty() { text(&v.p, pos2(v.r.left(), 186.0), Align2::LEFT_TOP, if self.loved_only { "No favourites yet" } else { "It's a little quiet in here" }, 34.0, 820.0, th.text); text(&v.p, pos2(v.r.left(), 234.0), Align2::LEFT_TOP, if self.loved_only { "Found an album you love? Press its heart and I'll keep it here for you." } else { "Add some music to your server and let it scan. I'll have it ready for you right here." }, 16.0, 430.0, th.text2); }
         self.grid(ui, v, &Page::Albums, "grid", &items, 166.0, sy, self.cfg.zoom);
     }
 
@@ -206,7 +211,7 @@ impl App {
         if !v.old { say(ui, hid.with("songs-heading"), head, Role::Heading, "Songs") }
 
         let Some(songs) = songs.filter(|s| !s.is_empty()) else {
-            let status = if self.lib.tracks.contains_key(page) { "No songs found" } else { "Loading songs…" };
+            let status = if self.lib.tracks.contains_key(page) { "No songs here yet" } else { "Getting your songs…" };
             text(&v.p, pos2(v.r.left(), song_y - sy), Align2::LEFT_TOP, status, 16.0, 430.0, th.text2);
             return;
         };
@@ -292,7 +297,7 @@ impl App {
             } }
         else if songs.is_some() && list.is_some() { self.play_tools(ui, &pv, hid, pos2(v.r.left(), y), list.clone().unwrap()) }
         let Some(songs) = songs else { for i in 0..8 { let r = Rect::from_min_size(pos2(x1, top + 18.0 + i as f32 * rh), vec2(220.0 + (i * 53 % 130) as f32, 14.0)); mould(&v.p, &th, r.expand(2.0), 9.0, -0.7 * e, 3.0); } self.m.moving = true; return };
-        if songs.is_empty() { text(&p, pos2(x1, top + 10.0), Align2::LEFT_TOP, "Nothing here yet", 34.0, 820.0, th.text); let hint = if page == &Page::List(STARRED.into()) { "Press L while a song plays, or use the heart, to collect it here." } else { "Use the dots beside any song, album or genre to add it here." }; text(&p, pos2(x1, top + 58.0), Align2::LEFT_TOP, hint, 16.0, 430.0, th.text2); return }
+        if songs.is_empty() { text(&p, pos2(x1, top + 10.0), Align2::LEFT_TOP, "Room for something good", 34.0, 820.0, th.text); let hint = if page == &Page::List(STARRED.into()) { "When a song gets you, press its heart, or L while it plays. I'll keep it safe here." } else { "Press the dots beside any song, album or genre and bring it here." }; text(&p, pos2(x1, top + 58.0), Align2::LEFT_TOP, hint, 16.0, 430.0, th.text2); return }
         let area = Rect::from_min_max(pos2(x1 - 16.0, top - sy), pos2(v.r.right() + 12.0, top - sy + n as f32 * rh)); if self.moving.is_none() { self.glide(ui, v, hid, area, rh, sy) } let (a0, a1) = ((((sy - top) / rh).floor().max(0.0) as usize).saturating_sub(1), (((sy + self.win.height() - top) / rh).ceil() as usize + 1).min(n)); let mine = list.as_ref().filter(|l| !l.locked).map(|l| l.id.clone()); let mut lifted = None;
         for i in a0..a1.max(a0) { let s = &songs[i]; let held = self.moving.as_ref().is_some_and(|m| m.0 == s.entry); let y = if held { self.moving.as_ref().unwrap().1 } else if mine.is_some() { let id = Id::unique(("at", page, &s.entry)); let to = i as f32 * rh; if self.m.peek(id).is_some_and(|y| (y - to).abs() > rh * 6.0) { self.m.set(id, to) } self.m.to(id, to, FLOW) } else { i as f32 * rh }; let r = Rect::from_min_size(pos2(area.left(), area.top() + y), vec2(area.width(), rh)); if held { lifted = Some((i, r)); continue }
             let h = self.wide_row(ui, v, page, i, i - a0, n, s, r, al.is_some()); if h.start && mine.is_some() { self.moving = Some((s.entry.clone(), i as f32 * rh, i)) } if h.click { self.shuffle = false; self.play_all(&songs, i, false) } }

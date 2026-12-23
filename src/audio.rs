@@ -126,11 +126,11 @@ fn fetch(api: Api, song: Arc<Song>, mp3: bool, brief: bool, ev: Sender<Ev>, wake
             let (mut body, mut buf, mut at) = (r.body_mut().with_config().limit(crate::api::BIGGEST).reader(), vec![0u8; 64 << 10], 0u64);
             loop {
                 if s.cancel.load(Relaxed) { return Ok(()) }
-                let n = body.read(&mut buf).map_err(|_| "The connection dropped while streaming.".to_string())?;
+                let n = body.read(&mut buf).map_err(|_| "I lost the connection in the middle of the song. Press play to try again.".to_string())?;
                 if n == 0 {
-                    return if s.st.lock().unwrap().written == 0 { Err("The server sent an empty audio stream.".into()) } else { Ok(()) };
+                    return if s.st.lock().unwrap().written == 0 { Err("Your server sent me an empty song.".into()) } else { Ok(()) };
                 }
-                write_at(&s.file, &buf[..n], at).map_err(|e| format!("Couldn't write the stream cache: {e}"))?; at += n as u64;
+                write_at(&s.file, &buf[..n], at).map_err(|e| format!("I couldn't write to this computer's disk: {e}"))?; at += n as u64;
                 s.st.lock().unwrap().written = at;
                 s.cv.notify_all();
             }
@@ -173,24 +173,24 @@ fn tune_in(api: Api, song: &Arc<Song>, ev: Sender<Ev>, wake: egui::Context) -> i
             for _ in 0..3 {
                 let mut r = api.send("GET", &url, &[("Icy-MetaData", "1")], None)?; let head = |k: &str| r.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase(); let (kind, every) = (head("content-type"), head("icy-metaint").parse::<usize>().unwrap_or(0));
                 if kind.contains("mpegurl") || kind.contains("scpls") || [".m3u", ".pls", ".m3u8"].iter().any(|x| url.ends_with(x)) {
-                    let t = r.body_mut().with_config().limit(64 << 10).read_to_string().map_err(|_| "Couldn't read the station's file.".to_string())?; if t.contains("#EXT-X-") { return Err("This station uses a stream format Nyckel can't play.".into()) }
+                    let t = r.body_mut().with_config().limit(64 << 10).read_to_string().map_err(|_| "I couldn't read the station's file.".to_string())?; if t.contains("#EXT-X-") { return Err("This station uses a format I can't play. Sorry about that.".into()) }
                     url = station_file(&t).ok_or("The station's file doesn't list a stream.")?; continue
                 }
                 let (mut body, mut buf, mut left) = (r.body_mut().as_reader(), vec![0u8; 8 << 10], every);
                 loop {
                     if p.live.cancel.load(Relaxed) { return Ok(()) } let want = if every > 0 { left.min(buf.len()) } else { buf.len() };
-                    let gone = |_| "The station stopped sending.".to_string(); let n = body.read(&mut buf[..want]).map_err(gone)?; if n == 0 { return Err("The station stopped sending.".into()) }
+                    let gone = |_| "The station went quiet.".to_string(); let n = body.read(&mut buf[..want]).map_err(gone)?; if n == 0 { return Err("The station went quiet.".into()) }
                     { let mut q = p.q.lock().unwrap(); while q.0.len() > 1 << 20 && !p.live.cancel.load(Relaxed) { q = p.cv.wait_timeout(q, Duration::from_millis(200)).unwrap().0 } q.0.extend(&buf[..n]) } p.cv.notify_all();
                     if every > 0 { left -= n; if left == 0 { left = every; let mut k = [0u8]; body.read_exact(&mut k).map_err(gone)?; if k[0] > 0 { let mut m = vec![0u8; k[0] as usize * 16]; body.read_exact(&mut m).map_err(gone)?; if let Some(t) = stream_title(&m) { let _ = ev.send(Ev::Title(song.id.clone(), t)); wake.request_repaint() } } } }
                 }
             }
-            Err("The station's address keeps pointing somewhere else.".into())
+            Err("The station's address keeps sending me somewhere else.".into())
         };
         if let Err(e) = run() { fail(&p.live, e) } p.q.lock().unwrap().1 = true; p.cv.notify_all();
     })?;
     let l = live.clone();
     thread::Builder::new().name("radio-decode".into()).spawn(move || {
-        let Some(mut d) = safely(|| Decoder::builder().with_data(Tail(pipe, 0)).with_seekable(false).with_gapless(false).build().ok().map(Safe::new)).flatten() else { fail(&l, "This station uses a stream format Nyckel can't play.".into()); return };
+        let Some(mut d) = safely(|| Decoder::builder().with_data(Tail(pipe, 0)).with_seekable(false).with_gapless(false).build().ok().map(Safe::new)).flatten() else { fail(&l, "This station uses a format I can't play. Sorry about that.".into()); return };
         *l.fmt.lock().unwrap() = Some((d.channels(), d.sample_rate()));
         loop { let b: Vec<f32> = d.by_ref().take(4096).collect(); if b.is_empty() { return } let mut b = Some(b); while let Some(x) = b.take() { if l.cancel.load(Relaxed) { return } if let Err(e) = tx.send_timeout(x, Duration::from_millis(200)) { if e.is_disconnected() { return } b = Some(e.into_inner()) } } }
     })?;
@@ -224,7 +224,7 @@ fn peaks(s: &Arc<Spool>, song: &Song, hint: &str) -> Option<Vec<f32>> {
 }
 
 fn open(s: &Arc<Spool>, song: &Song, hint: &str) -> Result<Safe<Decoder<Reader>>, String> {
-    let len = s.st.lock().unwrap().len; let bad = || format!("Couldn't decode \"{}\".", song.title); if !honest(Reader { s: s.clone(), pos: 0 }) { return Err(bad()) }
+    let len = s.st.lock().unwrap().len; let bad = || format!("I can't make sense of the file for \"{}\". Sorry about that.", song.title); if !honest(Reader { s: s.clone(), pos: 0 }) { return Err(bad()) }
     let mut b = Decoder::builder().with_data(Reader { s: s.clone(), pos: 0 }).with_gapless(true).with_seekable(true).with_coarse_seek(false);
     if let Some(l) = len { b = b.with_byte_len(l) }
     if ["mp3", "flac", "ogg", "m4a", "wav", "aac"].contains(&hint) { b = b.with_hint(hint) }
@@ -301,7 +301,7 @@ impl Engine {
         let g = self.gain(&t.song); t.gain.store(g.to_bits(), Relaxed); let (sh, on, gain) = (self.sh.clone(), t.tapped.clone(), t.gain.clone());
         Ok(match &t.feed {
             Feed::File(s) => self.fit(Tap { s: open(s, &t.song, &t.hint)?, sh, on, gain, g, acc: 0.0, ch: 0 }),
-            Feed::Live(l) => { let (ch, rate) = l.fmt.lock().unwrap().ok_or("The station isn't ready.")?; self.fit(Tap { s: Air { rx: l.rx.clone(), buf: vec![].into_iter(), ch, rate }, sh, on, gain, g, acc: 0.0, ch: 0 }) }
+            Feed::Live(l) => { let (ch, rate) = l.fmt.lock().unwrap().ok_or("The station isn't ready yet.")?; self.fit(Tap { s: Air { rx: l.rx.clone(), buf: vec![].into_iter(), ch, rate }, sh, on, gain, g, acc: 0.0, ch: 0 }) }
         })
     }
 
@@ -334,7 +334,7 @@ impl Engine {
                 // Skipping fades the old track out quickly instead of cutting it.
                 if let Some(c) = self.cur.take() && c.live { c.track.tapped.store(false, Relaxed); self.fading.push((c.player, c.rise.min(ebb), 0.22)) }
                 let track = match self.next.take() { Some(t) if t.song.id == song.id && t.song.live.is_empty() => Ok(t), _ => self.get(song, false) };
-                match track { Ok(track) => self.load(track), Err(e) => self.give_up(format!("Couldn't start streaming: {e}")) }
+                match track { Ok(track) => self.load(track), Err(e) => self.give_up(format!("I couldn't start the music: {e}")) }
             }
             Cmd::Next(song) => if self.joined.is_none() && song.as_ref().map(|s| &s.id) != self.next.as_ref().map(|t| &t.song.id) { self.next = song.filter(|s| s.live.is_empty()).and_then(|s| self.get(s, false).ok()) },
             Cmd::Play(true) => {
@@ -361,7 +361,7 @@ impl Engine {
     /// Opens the sound card, unless that has been done.
     fn open(&mut self) -> Result<(), String> {
         if self.mixer.is_some() { return Ok(()) } if self.silent { self.mixer = Some(dummy(self.sh.clone())); return Ok(()) }
-        let mut d = rodio::DeviceSinkBuilder::open_default_sink().map_err(|e| format!("No audio output: {e}"))?; d.log_on_drop(false); let (ch, rate) = (d.config().channel_count(), d.config().sample_rate()); self.rate = rate.get(); self.shape();
+        let mut d = rodio::DeviceSinkBuilder::open_default_sink().map_err(|e| format!("I can't find anything to play sound on: {e}"))?; d.log_on_drop(false); let (ch, rate) = (d.config().channel_count(), d.config().sample_rate()); self.rate = rate.get(); self.shape();
         let (m, out) = rodio::mixer::mixer(ch, rate); d.mixer().add(Eq::new(out, self.desk.clone())); self.mixer = Some(m); self.device = Some(d); Ok(())
     }
     /// Pauses the music. Pausing a station hangs up; it is live, so playing again tunes back in.
@@ -596,7 +596,7 @@ mod tests {
             if finish {
                 assert_eq!(open(spool, &song, "wav").unwrap().count(), samples as usize);
             } else {
-                assert_eq!(error.as_deref(), Some("The connection dropped while streaming."));
+                assert_eq!(error.as_deref(), Some("I lost the connection in the middle of the song. Press play to try again."));
             }
         }
     }

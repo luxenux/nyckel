@@ -77,7 +77,7 @@ fn ways(base: &str) -> Vec<String> { let base = base.trim().trim_end_matches('/'
 pub fn native(suffix: &str) -> bool { ["mp3", "flac", "m4a", "aac", "ogg", "wav", "aiff", "aif", "mp4", "alac"].contains(&suffix.to_ascii_lowercase().as_str()) }
 
 pub type R<T> = Result<T, String>;
-const WRONG: &str = "Wrong username or password.";
+pub const WRONG: &str = "That username and password don't go together. Want to try again?";
 
 impl Api {
     pub fn new(server: Server, device: String, kbps: Arc<AtomicU32>) -> Api {
@@ -103,7 +103,7 @@ impl Api {
         let json = |u: String| -> R<(u16, Value)> { let mut r = self.agent.get(&u).call().map_err(friendly)?; let b = r.body_mut().with_config().limit(1 << 20).read_to_vec().map_err(friendly)?; Ok((r.status().as_u16(), serde_json::from_slice(&b).unwrap_or_default())) };
         let j = json(format!("{base}/System/Info/Public")); if j.as_ref().is_ok_and(|(_, v)| v["Version"].is_string() && v["Id"].is_string()) { return Ok(Kind::Jellyfin) }
         let (code, v) = json(format!("{base}/rest/ping?v=1.16.1&c=Nyckel&f=json"))?; if v["subsonic-response"].is_object() { return Ok(Kind::Subsonic) }
-        Err(match code { 401 | 403 | 407 => "Something in front of that server is blocking Nyckel, such as a sign-in page.".into(), 429 | 500.. => friendly(ureq::Error::StatusCode(code)), _ => "That address answered, but not like a music server.".into() })
+        Err(match code { 401 | 403 | 407 => "Something in front of that server is keeping me out, such as a sign-in page.".into(), 429 | 500.. => friendly(ureq::Error::StatusCode(code)), _ => "Somebody answered there, but not like a music server. Is the address right?".into() })
     }
 
     // ---- transport ---------------------------------------------------------------------------------
@@ -115,7 +115,7 @@ impl Api {
     pub fn send(&self, method: &str, url: &str, head: &[(&str, &str)], body: Option<String>) -> R<ureq::http::Response<ureq::Body>> {
         let mut r = ureq::http::Request::builder().method(method).uri(url); for (k, v) in head { r = r.header(*k, *v) }
         if self.jf() && self.ours(url) { r = r.header("Authorization", jellyfin::identity(self)) }
-        let bad = |_| "That address isn't valid.".to_string();
+        let bad = |_| "That address doesn't look right.".to_string();
         match body { Some(b) => self.agent.run(r.body(b).map_err(bad)?), None => self.agent.run(r.body(()).map_err(bad)?) }.map_err(friendly).and_then(settle)
     }
     pub fn open(&self, url: &str) -> R<ureq::http::Response<ureq::Body>> { self.send("GET", url, &[], None) }
@@ -132,7 +132,7 @@ impl Api {
     /// Whether the server is reading through its music folder right now.
     pub fn scanning(&self) -> bool { !self.jf() && self.get("getScanStatus", "").is_ok_and(|v| v["scanStatus"]["scanning"] == true) }
     fn read(&self, r: R<ureq::http::Response<ureq::Body>>) -> R<Value> {
-        let body = r?.body_mut().with_config().limit(256 << 20).read_to_vec().map_err(friendly)?; let v: Value = serde_json::from_slice(&body).map_err(|_| "That address answered, but not like a Subsonic server.".to_string())?;
+        let body = r?.body_mut().with_config().limit(256 << 20).read_to_vec().map_err(friendly)?; let v: Value = serde_json::from_slice(&body).map_err(|_| "Somebody answered there, but not like a Subsonic server.".to_string())?;
         let v = &v["subsonic-response"]; if v["status"] == "ok" { return Ok(v.clone()) }
         Err(refusal(v))
     }
@@ -185,7 +185,7 @@ impl Api {
     /// Every play Navidrome wrote down for this account, oldest first: the song and the time. It shows them only to someone signed in the way
     /// its own website does, which takes the password. That is only sent once a history is known to be there, and not kept.
     pub fn history(&self, base: &str, pass: &str) -> R<Vec<(String, i64)>> {
-        const NONE: &str = "There is no play history at that address. It takes a recent version of Navidrome."; let json = |mut r: ureq::http::Response<ureq::Body>| -> R<(u16, Value)> { let b = r.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(friendly)?; Ok((r.status().as_u16(), serde_json::from_slice(&b).unwrap_or_default())) };
+        const NONE: &str = "I found no play history at that address. It takes a recent version of Navidrome."; let json = |mut r: ureq::http::Response<ureq::Body>| -> R<(u16, Value)> { let b = r.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(friendly)?; Ok((r.status().as_u16(), serde_json::from_slice(&b).unwrap_or_default())) };
         let mut last = Err(NONE.to_owned()); for t in ways(base) { last = self.history_at(&t).map(|here| (t, here)); if last.is_ok() { break } }
         let (base, here) = last?; if !here { return Err(NONE.into()) } let who = serde_json::json!({ "username": self.server.user, "password": pass }).to_string();
         let (code, v) = self.agent.post(format!("{base}/auth/login")).header("Content-Type", "application/json").send(&who).map_err(friendly).and_then(json)?; let Some(key) = v["token"].as_str() else { return Err(match code { 401 if v["error"].is_string() => WRONG.into(), 429 | 500.. => friendly(ureq::Error::StatusCode(code)), _ => NONE.into() }) }; let mut out: Vec<(String, i64)> = vec![]; let mut seen = 0;
@@ -268,7 +268,7 @@ impl Api {
     pub fn download(&self, x: &Song, dir: &std::path::Path) -> R<PathBuf> {
         let u = if self.jf() { format!("{}/Items/{}/Download", self.server.base, enc(&x.id)) } else { self.url("download", &format!("&id={}", enc(&x.id))) };
         let dir = dir.join(tidy(&x.artist)).join(tidy(&x.album)); let to = dir.join(format!("{:02} {}.{}", x.track, tidy(&x.title), ending(&x.suffix))); if to.exists() { return Ok(to) }
-        let disk = |e: std::io::Error| format!("Couldn't save the file: {e}"); std::fs::create_dir_all(&dir).map_err(disk)?; let part = to.with_extension("part"); let mut r = Api::no_file(self.ask(&u, self.downloads_on_demand(x)).map_err(friendly)?, &x.title)?;
+        let disk = |e: std::io::Error| format!("I couldn't save the file: {e}"); std::fs::create_dir_all(&dir).map_err(disk)?; let part = to.with_extension("part"); let mut r = Api::no_file(self.ask(&u, self.downloads_on_demand(x)).map_err(friendly)?, &x.title)?;
         let mut go = || -> std::io::Result<()> { let mut f = std::fs::File::create(&part)?; std::io::copy(&mut r.body_mut().with_config().limit(BIGGEST).reader(), &mut f)?; f.flush()?; std::fs::rename(&part, &to) }; if let Err(e) = go() { let _ = std::fs::remove_file(&part); return Err(disk(e)) } Ok(to)
     }
 }
@@ -302,7 +302,7 @@ fn many(k: &str, ids: &[String]) -> String { ids.iter().map(|i| format!("&{k}={}
 
 
 /// What a Subsonic server gave as its reason for saying no.
-fn refusal(v: &Value) -> String { match v["error"]["code"].as_i64() { Some(40) => WRONG.into(), Some(50) => "Your account on this server isn't allowed to do that.".into(), _ => v["error"]["message"].as_str().unwrap_or("The server returned an error.").to_owned() } }
+fn refusal(v: &Value) -> String { match v["error"]["code"].as_i64() { Some(40) => WRONG.into(), Some(50) => "Your account on this server isn't allowed to do that.".into(), _ => v["error"]["message"].as_str().unwrap_or("Your server ran into an error.").to_owned() } }
 /// Turns a failed answer into an error. The server's own reason comes first; the bare status code is only a fallback.
 fn settle(mut r: ureq::http::Response<ureq::Body>) -> R<ureq::http::Response<ureq::Body>> {
     let code = r.status().as_u16(); if code < 400 { return Ok(r) }
@@ -311,14 +311,14 @@ fn settle(mut r: ureq::http::Response<ureq::Body>) -> R<ureq::http::Response<ure
 }
 pub fn friendly(e: ureq::Error) -> String {
     match e {
-        ureq::Error::StatusCode(401) => "Your sign-in has expired. Sign out in settings, then sign in again.".into(),
+        ureq::Error::StatusCode(401) => "Your sign-in has run out. Sign out in Settings, then sign in again.".into(),
         ureq::Error::StatusCode(403) => "Your account on this server isn't allowed to do that.".into(),
-        ureq::Error::StatusCode(404) => "Nothing found at that address.".into(),
-        ureq::Error::StatusCode(429) => "Too many tries. Wait half a minute, then try again.".into(),
-        ureq::Error::StatusCode(c) => format!("The server answered with error {c}."),
-        ureq::Error::HostNotFound => "Couldn't find that server. Check the address.".into(),
-        ureq::Error::Timeout(_) => "The server took too long to answer.".into(),
-        ureq::Error::Io(_) | ureq::Error::ConnectionFailed => "Couldn't connect. Is the server running?".into(),
+        ureq::Error::StatusCode(404) => "I found nothing at that address.".into(),
+        ureq::Error::StatusCode(429) => "That was a few tries too many. Give it half a minute, then try again.".into(),
+        ureq::Error::StatusCode(c) => format!("Your server answered with error {c}."),
+        ureq::Error::HostNotFound => "I can't find that server. Is the address right?".into(),
+        ureq::Error::Timeout(_) => "Your server is taking its time. Try again in a moment.".into(),
+        ureq::Error::Io(_) | ureq::Error::ConnectionFailed => "I can't get through. Is your server running?".into(),
         e => format!("Connection problem: {e}"),
     }
 }
@@ -384,9 +384,9 @@ mod tests {
         let login = |at: &str, user: &str| Api::login(at, user, "x", String::new(), Default::default()).map(|a| a.server.kind == Kind::Subsonic);
         let strict = pretend(|l| if l.contains("/rest/ping?u=friend&") { (200, r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#) } else if l.contains("/rest/") { (401, NO) } else { (404, "") });
         assert_eq!(login(&strict, "friend"), Ok(true)); assert_eq!(login(&strict, "stranger"), Err(WRONG.into()));
-        assert_eq!(login(&pretend(|_| (401, "<html>")), "friend"), Err("Something in front of that server is blocking Nyckel, such as a sign-in page.".into()));
-        assert_eq!(login(&pretend(|_| (404, "")), "friend"), Err("That address answered, but not like a music server.".into()));
-        assert_eq!(login(&pretend(|_| (503, "")), "friend"), Err("The server answered with error 503.".into()));
+        assert_eq!(login(&pretend(|_| (401, "<html>")), "friend"), Err("Something in front of that server is keeping me out, such as a sign-in page.".into()));
+        assert_eq!(login(&pretend(|_| (404, "")), "friend"), Err("Somebody answered there, but not like a music server. Is the address right?".into()));
+        assert_eq!(login(&pretend(|_| (503, "")), "friend"), Err("Your server answered with error 503.".into()));
     }
     #[test]
     fn searching_only_lists() {

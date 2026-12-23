@@ -7,7 +7,7 @@ use egui::*;
 pub enum Step { #[default] Hello, Server, User, Pass, Wait, Look }
 impl Step {
     fn lines(self) -> &'static [&'static str] {
-        match self { Step::Hello => &["Nyckel"], Step::Server => &["Where is", "your music?"], Step::User => &["Who is", "listening?"], Step::Pass => &["What is the", "password?"], Step::Wait => &["Connecting"], Step::Look => &["Light", "or dark?"] }
+        match self { Step::Hello => &["Nyckel"], Step::Server => &["Where is", "your music?"], Step::User => &["And who", "are you?"], Step::Pass => &["What's the", "password?"], Step::Wait => &["Opening up"], Step::Look => &["Light", "or dark?"] }
     }
     fn before(self) -> Option<Step> { match self { Step::Server => Some(Step::Hello), Step::User => Some(Step::Server), Step::Pass => Some(Step::User), _ => None } }
 }
@@ -23,7 +23,7 @@ pub struct Letters<'a> { pub key: Id, pub lines: &'a [&'a str], pub since: f64, 
 impl App {
     pub fn ask(&mut self, step: Step) { let l = &mut self.login; if l.step == step { return } l.was = Some(l.step); l.step = step; l.at = self.now; l.error = None; l.focus = true }
     fn answer(&mut self) {
-        let l = &self.login; let missing = match l.step { Step::Server if l.url.trim().is_empty() => "Type your server's address first.", Step::User if l.user.trim().is_empty() => "Type your username first.", Step::Pass if l.pass.is_empty() => "Type your password first.", _ => "" };
+        let l = &self.login; let missing = match l.step { Step::Server if l.url.trim().is_empty() => "I need your server's address first.", Step::User if l.user.trim().is_empty() => "I need your username first.", Step::Pass if l.pass.is_empty() => "I need your password first.", _ => "" };
         if !missing.is_empty() { self.login.error = Some(missing.into()); self.login.focus = true; return }
         match self.login.step { Step::Hello => self.ask(Step::Server), Step::Server => self.ask(Step::User), Step::User => self.ask(Step::Pass), Step::Pass => self.sign_in(), Step::Look => self.enter_library(), Step::Wait => {} }
     }
@@ -48,8 +48,8 @@ impl App {
         let small = (w.width() * 0.108).min(w.height() * 0.185); let y = (w.height() * 0.135 + small * 2.0 + 74.0).max(w.height() * 0.585) + rise;
         match shown {
             Step::Hello => {
-                let y = w.height() * 0.70 + rise; let g = layout(&p, "Your own music, from your own server.", (w.width() * 0.021).clamp(20.0, 32.0), 620.0, th.text, w.width() * 0.8, 2); p.galley(pos2(x0, y), g.clone(), th.text);
-                if big_pill(ui, &p, &mut self.m, &th, Id::unique("start"), pos2(x0, y + g.size().y + 30.0), "", "Get started", 76.0, true, live).0.click || live && ui.input(|i| i.key_pressed(Key::Enter)) { self.answer() }
+                let y = w.height() * 0.70 + rise; let g = layout(&p, "Hi, nice to meet you :) Let's get your music playing.", (w.width() * 0.021).clamp(20.0, 32.0), 620.0, th.text, w.width() * 0.8, 2); p.galley(pos2(x0, y), g.clone(), th.text);
+                if big_pill(ui, &p, &mut self.m, &th, Id::unique("start"), pos2(x0, y + g.size().y + 30.0), "", "Let's go", 76.0, true, live).0.click || live && ui.input(|i| i.key_pressed(Key::Enter)) { self.answer() }
             }
             Step::Server | Step::User | Step::Pass => {
                 let (label, hint) = match shown { Step::Server => ("Server address", "music.example.com"), Step::User => ("Username", ""), _ => ("Password", "") };
@@ -70,7 +70,7 @@ impl App {
                     let e = self.m.enter(since + 0.22, i * 4); let mut p = self.layer(ui, if old.is_some() { 1.0 - gone } else { e }); let r = Rect::from_min_size(pos2(x0 + i as f32 * (tw + 24.0), y - rise + (1.0 - e) * 40.0), vec2(tw, tall)); let id = Id::unique(("tone-key", i)); let h = hit(ui, id, r, live); let on = self.cfg.tone == tone; tag_on(ui, id, Role::RadioButton, l, on); let lv = level(&mut self.m, id, &h, 0.9, on); let k = self.m.flag(id, on, SNAP);
                     mould(&p, &th, r, 34.0, lv, 11.0); if h.focus { ring(&p, &th, r, 34.0) } let c = lerp(th.text2, th.mark, k); p.set_clip_rect(self.win); if on { icon_fill(&p, r.center() - vec2(0.0, 18.0), g, 46.0, c) } else { icon(&p, r.center() - vec2(0.0, 18.0), g, 44.0, c) } text(&p, r.center_bottom() - vec2(0.0, 32.0), Align2::CENTER_CENTER, l, 17.0, 620.0, th.text); if h.click { self.cfg.tone = tone; self.cfg.save() }
                 }
-                if big_pill(ui, &p, &mut self.m, &th, Id::unique("open"), pos2(x0, y + tall + 40.0), "", "Open my library", 76.0, true, live).0.click || live && t > 0.6 && ui.input(|i| i.key_pressed(Key::Enter)) { self.answer() }
+                if big_pill(ui, &p, &mut self.m, &th, Id::unique("open"), pos2(x0, y + tall + 40.0), "", "Show me my music", 76.0, true, live).0.click || live && t > 0.6 && ui.input(|i| i.key_pressed(Key::Enter)) { self.answer() }
             }
         }
         // The surface drifts a little, so it never looks like a flat fill.

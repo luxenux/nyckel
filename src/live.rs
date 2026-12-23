@@ -8,7 +8,7 @@ use std::{collections::HashSet, io::Read, sync::{Arc, atomic::{AtomicU32, Orderi
 #[ignore]
 fn live() {
     let v = std::env::var("NYCKEL_LIVE").expect("set NYCKEL_LIVE to: address user password"); let mut v = v.split(' '); let (base, user, pass) = (v.next().unwrap(), v.next().unwrap(), v.next().unwrap());
-    let kbps = Arc::new(AtomicU32::new(0)); let e = Api::login(base, user, "not-the-password", "live".into(), kbps.clone()).err(); assert_eq!(e.as_deref(), Some("Wrong username or password."));
+    let kbps = Arc::new(AtomicU32::new(0)); let e = Api::login(base, user, "not-the-password", "live".into(), kbps.clone()).err(); assert_eq!(e.as_deref(), Some(crate::api::WRONG));
     let e = Api::login("http://127.0.0.1:9", user, pass, "live".into(), kbps.clone()).err(); assert!(e.is_some_and(|e| e.contains("connect")), "a dead address says so");
     let a = Api::login(base, user, pass, "live".into(), kbps.clone()).unwrap(); println!("signed in, {:?}", a.server.kind); let jf = a.server.kind == Kind::Jellyfin; assert!(!a.server.token.contains(pass) && a.server.token != pass);
 
@@ -52,9 +52,9 @@ fn live() {
 #[ignore]
 fn online_lyrics() {
     let mut words = 0;
-    for (artist, title, album, secs) in [("Rick Astley", "Never Gonna Give You Up", "Whenever You Need Somebody", 213.0), ("a-ha", "Take on Me", "Hunting High and Low", 225.0), ("Queen", "Bohemian Rhapsody", "A Night at the Opera", 354.0), ("Nobody at all", "zzqx no such song", "none", 100.0)] {
+    for (artist, title, album, secs) in [("Rick Astley", "Never Gonna Give You Up", "Whenever You Need Somebody", 213.0), ("a-ha", "Take on Me", "Hunting High and Low", 225.0), ("Queen", "Bohemian Rhapsody", "A Night at the Opera", 354.0), ("Ado", "Angelseek", "Nightmare", 229.0), ("Nobody at all", "zzqx no such song", "none", 100.0)] {
         let a = Api::new(Default::default(), "live".into(), Default::default()); let l = a.lyrics_online(&Song { id: random_hex(6), title: title.into(), artist: artist.into(), album: album.into(), secs, ..Default::default() }, &Default::default()).unwrap_or_default();
-        println!("{title}: {} lines, timed {}, by word {}", l.lines.len(), l.synced, l.rich()); words += l.rich() as u32; if secs == 100.0 { assert!(l.lines.is_empty()) } else { assert!(l.lines.len() > 10 && l.online) }
+        println!("{title}: {} lines, timed {}, by word {}", l.lines.len(), l.synced, l.rich()); words += l.rich() as u32; let last = l.lines.iter().filter(|x| !x.rest).map(|x| x.at).fold(0.0, f32::max); if secs == 229.0 { assert!(l.synced && last > 180.0, "one entry for this album runs through the whole song in 98 s, and this ends at {last}") } if secs == 100.0 { assert!(l.lines.is_empty()) } else { assert!(l.lines.len() > 10 && l.online) }
     }
     println!("{words} by word");
 }
