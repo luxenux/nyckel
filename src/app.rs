@@ -49,6 +49,40 @@ pub struct Lib {
     pub songs: HashMap<usize, Vec<Arc<Song>>>, pub songs_asked: HashSet<usize>, pub song_n: usize, pub songs_end: bool, pub stars: HashMap<String, bool>, pub ratings: HashMap<String, u8>, pub asked: HashSet<Page>, pub rev: usize, own_artists: bool, own_genres: bool,
 }
 
+/// Whether two albums are one record under two ids. An outside copy made from a song carries that song's artists,
+/// so the album's own artist only has to be one of them.
+fn same_record(a: &Album, b: &Album) -> bool {
+    if a.id == b.id { return true }
+    let (x, y) = (a.artist.to_lowercase(), b.artist.to_lowercase());
+    let among = |all: &str, one: &str| !one.is_empty() && all.split([',', ';', '/', '&', '•']).flat_map(|p| p.split(" feat. ")).any(|p| p.trim() == one.trim());
+    !a.name.is_empty() && a.name.trim().to_lowercase() == b.name.trim().to_lowercase() && (x.trim() == y.trim() || among(&x, &y) || among(&y, &x))
+}
+
+impl Lib {
+    fn album(&self, id: &str) -> Option<Arc<Album>> { self.by_id.get(id).map(|&i| self.albums[i].clone()).or_else(|| self.recent_here.iter().find(|a| a.id == id).cloned()) }
+    /// The library's own copy of an album played from outside it. With several of that name, such as an artist's
+    /// self-titled albums, there is no telling which one it is.
+    fn own(&self, a: &Album) -> Option<Arc<Album>> {
+        if let Some(&i) = self.by_id.get(&a.id) { return Some(self.albums[i].clone()) }
+        let mut like = self.albums.iter().filter(|b| same_record(a, b)); like.next().filter(|_| like.next().is_none()).cloned()
+    }
+    /// Puts an album first in "Recently played", moving it there if it was on the list already.
+    fn heard(&mut self, a: Arc<Album>) {
+        let a = self.own(&a).unwrap_or(a); let mine = |id: &str| self.by_id.contains_key(id);
+        // Two albums that are both in the library are two albums, whatever they are called.
+        self.recent_here.retain(|b| b.id != a.id && (mine(&a.id) && mine(&b.id) || !same_record(&a, b)));
+        self.recent_here.insert(0, a); self.recent_here.truncate(16);
+    }
+    /// Outside copies give way to the library's own once it has them, for example after a download.
+    fn settle_recent(&mut self) { for a in std::mem::take(&mut self.recent_here).into_iter().rev() { self.heard(a) } }
+    fn recently_played(&self) -> Vec<Arc<Album>> {
+        // Include this session's plays immediately, even if the server is still indexing them.
+        let mut seen = HashSet::new();
+        self.recent_here.iter().map(|a| &a.id).chain(&self.recent)
+            .filter(|id| seen.insert(*id)).filter_map(|id| self.album(id)).take(16).collect()
+    }
+}
+
 #[derive(Clone)]
 pub struct QItem { pub uid: u64, pub song: Arc<Song> }
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -190,7 +224,7 @@ impl App {
                 }
                 // Go back to the question whose answer was wrong.
                 Msg::In(Err(e)) => { self.login.busy = false; self.ask(if e.starts_with("Wrong username") { Step::Pass } else { Step::Server }); self.login.error = Some(e); self.login.focus = true }
-                Msg::Albums(Ok(v)) => { self.lib.albums = v; self.index(); self.lib.ready = true; self.lib.rev += 1; self.since = self.now; self.reel_at = self.now }
+                Msg::Albums(Ok(v)) => { self.lib.albums = v; self.index(); self.lib.settle_recent(); self.lib.ready = true; self.lib.rev += 1; self.since = self.now; self.reel_at = self.now }
                 Msg::Albums(Err(e)) => self.lib.error = Some(e),
                 Msg::Artists(r) => match r { Ok(Some(v)) => self.lib.artists = v, Ok(None) => { self.lib.own_artists = true; self.index() } Err(e) => self.note(e) }, Msg::Genres(r) => match r { Ok(Some(v)) => { self.lib.genres = v; self.index() } Ok(None) => { self.lib.own_genres = true; self.index() } Err(e) => self.note(e) },
                 Msg::Playlists(r) => match r { Ok(v) => self.lib.playlists = v, Err(e) => self.note(e) }, Msg::Stations(r) => { self.lib.stations_in = true; match r { Ok(v) => self.lib.stations = v, Err(e) => self.note(e) } }
@@ -229,13 +263,8 @@ impl App {
             audio::Ev::Failed(m) => { self.playing = false; self.cued = Some(self.at()); self.note(m) }
         } }
     }
-    pub fn album(&self, id: &str) -> Option<Arc<Album>> { self.lib.by_id.get(id).map(|&i| self.lib.albums[i].clone()).or_else(|| self.lib.recent_here.iter().find(|a| a.id == id).cloned()) }
-    pub fn recently_played(&self) -> Vec<Arc<Album>> {
-        // Include this session's plays immediately, even if the server is still indexing them.
-        let mut seen = HashSet::new();
-        self.lib.recent_here.iter().map(|a| &a.id).chain(&self.lib.recent)
-            .filter(|id| seen.insert(*id)).filter_map(|id| self.album(id)).take(16).collect()
-    }
+    pub fn album(&self, id: &str) -> Option<Arc<Album>> { self.lib.album(id) }
+    pub fn recently_played(&self) -> Vec<Arc<Album>> { self.lib.recently_played() }
     pub fn resolve(&self, v: &[String]) -> Vec<Arc<Album>> { v.iter().filter_map(|a| self.album(a)).collect() }
     /// An artist's albums, newest first.
     pub fn albums_by(&self, id: &str) -> impl Iterator<Item = &Arc<Album>> { self.lib.by_artist.get(id).into_iter().flatten().map(|&i| &self.lib.albums[i as usize]) }
@@ -322,9 +351,7 @@ impl App {
             id: song.album_id.clone(), name: song.album.clone(), artist: song.artist.clone(),
             artist_id: song.artist_id.clone(), cover: song.cover.clone(), ..Default::default()
         }));
-        self.lib.recent_here.retain(|a| a.id != album.id);
-        self.lib.recent_here.insert(0, album);
-        self.lib.recent_here.truncate(16);
+        self.lib.heard(album);
     }
     /// Fetches the current song's lyrics: the server's own first, then lrclib.net if that is switched on
     /// and it has better timing.
@@ -511,3 +538,41 @@ impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { self.leave(); self.cfg.save() }
 }
 impl App { fn drift(&mut self) -> f32 { let id = Id::unique("drift"); let x = self.ctx.data_mut(|d| { let t = d.get_temp_mut_or(id, 7.0f32); *t += self.dt * self.flow; *t }); x } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn album(id: &str, name: &str, artist: &str) -> Arc<Album> { Arc::new(Album { id: id.into(), name: name.into(), artist: artist.into(), ..Default::default() }) }
+    fn library(v: &[Arc<Album>], recent: &[&str]) -> Lib { Lib { albums: v.to_vec(), by_id: v.iter().enumerate().map(|(i, a)| (a.id.clone(), i)).collect(), recent: recent.iter().map(|s| s.to_string()).collect(), ..Default::default() } }
+    fn shown(l: &Lib) -> Vec<String> { l.recently_played().iter().map(|a| a.id.clone()).collect() }
+
+    #[test]
+    fn playing_an_album_again_moves_it_to_the_front() {
+        let mut l = library(&[album("a", "Americana", "The Offspring"), album("q", "?", "XXXTENTACION"), album("y", "2093", "Yeat")], &["y", "q", "a"]);
+        l.heard(l.album("a").unwrap()); assert_eq!(shown(&l), ["a", "y", "q"]);
+        l.heard(l.album("q").unwrap()); assert_eq!(shown(&l), ["q", "a", "y"]);
+        l.heard(l.album("a").unwrap()); assert_eq!(shown(&l), ["a", "q", "y"]);
+    }
+    #[test]
+    fn an_outside_copy_counts_as_the_library_album() {
+        let mut l = library(&[album("a", "Americana", "The Offspring"), album("q", "?", "XXXTENTACION"), album("y", "2093", "Yeat")], &["a", "q", "y"]);
+        l.heard(album("ext-deezer-album-1", "?", "XXXTENTACION, Joey Bada$$")); l.heard(album("ext-deezer-album-2", "americana", "the offspring"));
+        assert_eq!(shown(&l), ["a", "q", "y"]);
+        // An album that isn't in the library keeps its card, once, whoever is featured on the song.
+        l.heard(album("ext-deezer-album-3", "That Go!", "Young Thug, Meek Mill")); l.heard(album("ext-qobuz-album-9", "That Go!", "Young Thug"));
+        assert_eq!(shown(&l), ["ext-qobuz-album-9", "a", "q", "y"]);
+    }
+    #[test]
+    fn a_downloaded_album_replaces_its_outside_copy() {
+        let mut l = library(&[album("y", "2093", "Yeat")], &["y"]); l.heard(album("ext-deezer-album-2", "Americana", "The Offspring")); l.heard(l.album("y").unwrap());
+        assert_eq!(shown(&l), ["y", "ext-deezer-album-2"]);
+        let here = std::mem::take(&mut l.recent_here); let mut l = Lib { recent_here: here, ..library(&[album("y", "2093", "Yeat"), album("a", "Americana", "The Offspring")], &["a", "y"]) }; l.settle_recent();
+        assert_eq!(shown(&l), ["y", "a"]);
+    }
+    #[test]
+    fn albums_that_only_share_a_name_stay_apart() {
+        let mut l = library(&[album("blue", "Weezer", "Weezer"), album("green", "Weezer", "Weezer"), album("hits", "Greatest Hits", "Queen")], &[]);
+        l.heard(l.album("blue").unwrap()); l.heard(l.album("green").unwrap()); assert_eq!(shown(&l), ["green", "blue"]);
+        l.heard(l.album("hits").unwrap()); l.heard(album("ext-deezer-album-4", "Greatest Hits", "Queen Latifah")); assert_eq!(shown(&l), ["ext-deezer-album-4", "hits", "green", "blue"]);
+    }
+}

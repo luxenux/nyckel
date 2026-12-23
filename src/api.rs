@@ -128,7 +128,11 @@ impl Api {
         loop { let v = self.get("getAlbumList2", &format!("&type=alphabeticalByName&size=500&offset={}", out.len()))?; let page: Vec<_> = list(&v["albumList2"], "album").map(album).collect(); let k = page.len(); out.extend(page); if k < 500 { return Ok(out) } }
     }
     pub fn album_ids(&self, kind: &str, size: u32) -> R<Vec<String>> { if self.jf() { return jellyfin::album_ids(self, kind, size) } Ok(list(&self.get("getAlbumList2", &format!("&type={kind}&size={size}"))?["albumList2"], "album").map(|v| s(v, "id")).collect()) }
-    pub fn album_songs(&self, id: &str) -> R<Vec<Arc<Song>>> { if self.jf() { return jellyfin::album_songs(self, id) } Ok(list(&self.get("getAlbum", &format!("&id={}", enc(id)))?["album"], "song").map(song).collect()) }
+    pub fn album_songs(&self, id: &str) -> R<Vec<Arc<Song>>> {
+        if self.jf() { return jellyfin::album_songs(self, id) }
+        // Octo-Fiesta fills the gaps in an album with songs from elsewhere, and those name the album they have there.
+        Ok(list(&self.get("getAlbum", &format!("&id={}", enc(id)))?["album"], "song").map(song).map(|mut s| { if s.album_id != id { Arc::make_mut(&mut s).album_id = id.into() } s }).collect())
+    }
     /// `None` means the artists should be read off the albums, which is all Jellyfin needs.
     pub fn artists(&self) -> R<Option<Vec<Artist>>> { if self.jf() { return Ok(None) } Ok(Some(list(&self.get("getArtists", "")?["artists"], "index").flat_map(|i| list(i, "artist").map(artist)).filter(|a| a.albums > 0).collect())) }
     pub fn genres(&self) -> R<Option<Vec<Genre>>> { if self.jf() { return Ok(None) } Ok(Some(list(&self.get("getGenres", "")?["genres"], "genre").map(|v| Genre { name: s(v, "value"), albums: n(v, "albumCount"), songs: n(v, "songCount") }).filter(|g| !g.name.is_empty() && g.songs > 0).collect())) }
@@ -284,6 +288,12 @@ mod tests {
         assert_eq!(login(&pretend(|_| (503, "")), "friend"), Err("The server answered with error 503.".into()));
     }
     /// NYCKEL_ADDRESS=music.example.com cargo test finds_a_real_server -- --ignored
+    #[test]
+    fn songs_filled_in_from_elsewhere_stay_on_their_album() {
+        let at = pretend(|l| (200, if l.contains("/rest/getAlbum?") { r#"{"subsonic-response":{"status":"ok","version":"1.16.1","album":{"id":"a1","song":[{"id":"s1","title":"Have You Ever","album":"Americana","albumId":"a1"},{"id":"ext-deezer-song-7","title":"Staring at the Sun","album":"Americana","albumId":"ext-deezer-album-3"}]}}}"# } else { r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"# }));
+        let a = Api::login(&at, "friend", "x", String::new(), Default::default()).unwrap(); let songs = a.album_songs("a1").unwrap();
+        assert!(songs.len() == 2 && songs.iter().all(|s| s.album_id == "a1"), "{songs:?}"); assert!(a.downloads_on_demand(&songs[1]), "still fetched from where it is");
+    }
     #[test] #[ignore]
     fn finds_a_real_server() { let a = std::env::var("NYCKEL_ADDRESS").expect("NYCKEL_ADDRESS"); Api::new(Server::default(), String::new(), Default::default()).probe(&format!("https://{a}")).map(|k| println!("{a}: {}", if k == Kind::Subsonic { "Subsonic" } else { "Jellyfin" })).unwrap() }
     #[test]
