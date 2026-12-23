@@ -19,7 +19,9 @@ tar -C "$work" --owner=0 --group=0 --sort=name -czf "$out/nyckel-linux-$arch.tar
 
 # AppImage. The program only needs libraries that every desktop has, so nothing else goes in.
 a=$work/AppDir; mkdir -p "$a/usr/bin" "$a/usr/share/"{applications,metainfo,licenses/nyckel}
-cp target/release/nyckel "$a/usr/bin/"; ln -s usr/bin/nyckel "$a/AppRun"; cp packaging/linux/nyckel.desktop "$a/"; cp packaging/linux/nyckel.desktop "$a/usr/share/applications/"; cp packaging/linux/nyckel.metainfo.xml "$a/usr/share/metainfo/io.github.luxenux.nyckel.appdata.xml"; cp LICENSE target/THIRD-PARTY.txt "$a/usr/share/licenses/nyckel/"
+cp target/release/nyckel "$a/usr/bin/"; cp packaging/linux/nyckel.desktop "$a/"; cp packaging/linux/nyckel.desktop "$a/usr/share/applications/"; cp packaging/linux/nyckel.metainfo.xml "$a/usr/share/metainfo/io.github.luxenux.nyckel.appdata.xml"; cp LICENSE target/THIRD-PARTY.txt "$a/usr/share/licenses/nyckel/"
+# Started by its own name, so system monitors list Nyckel and not "AppRun".
+printf '#!/bin/sh\nexec "${APPDIR:-$(dirname "$(readlink -f "$0")")}/usr/bin/nyckel" "$@"\n' > "$a/AppRun"; chmod 755 "$a/AppRun"
 cp assets/icons/256.png "$a/nyckel.png"; ln -s nyckel.png "$a/.DirIcon"
 for s in 48 128 256 512; do mkdir -p "$a/usr/share/icons/hicolor/${s}x$s/apps"; cp "assets/icons/$s.png" "$a/usr/share/icons/hicolor/${s}x$s/apps/nyckel.png"; done
 APPIMAGE_EXTRACT_AND_RUN=1 ARCH=$arch appimagetool --no-appstream --runtime-file "$RUNTIME" "$a" "$out/Nyckel-$arch.AppImage"
