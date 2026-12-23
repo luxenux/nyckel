@@ -1,5 +1,5 @@
 //! Everything that floats above the pages: dock, search, menus, dialogs, toasts, and what they do.
-use crate::{api::*, app::*, color::{alpha, lerp}, covers::Size, motion::*, store, update::{State, VERSION}, widgets::*};
+use crate::{api::*, app::*, color::{alpha, lerp}, motion::*, store, update::{State, VERSION}, widgets::*};
 use egui::*;
 use std::{sync::Arc, time::{Duration, Instant}};
 
@@ -35,126 +35,7 @@ impl App {
             if h.click { match to { None => self.open_search(), Some(p) => self.root(p) } } }
     }
 
-    // ---- search --------------------------------------------------------------------------------
-    pub fn search_ui(&mut self, ui: &mut Ui) {
-        let t = self.m.flag(Id::unique("search"), self.search.open, Spec { k: 320.0, c: 30.0 }); if t < 0.01 { return } let th = self.th; let w = self.win; let a = t.clamp(0.0, 1.0); let p = self.layer(ui, a); let live = self.menu.is_none() && self.sheet.is_none();
-        self.shade(ui, a); if self.search.open && block(ui, "search-bg", w) && live { self.search.open = false }
-        let shown = self.search.result.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, |f| f.artists.len() + f.albums.len() + f.songs.len());
-        let body = if shown > 0 { shown as f32 * 58.0 + 12.0 } else if !self.search.q.trim().is_empty() { 68.0 } else { 0.0 };
-        let hh = self.m.to(Id::unique("search-h"), 84.0 + body.min(w.height() * 0.66), FLOW);
-        let r = Rect::from_min_size(pos2(w.center().x - 330.0, w.height() * 0.13 - 18.0 * (1.0 - t)), vec2(660.0, hh));
-        sheet(&p, &th, r, 34.0, 26.0); if self.search.open { block(ui, "search", r); } mould(&p, &th, Rect::from_min_size(r.min + vec2(12.0, 12.0), vec2(r.width() - 24.0, 60.0)), 24.0, -1.0, 5.0); icon(&p, pos2(r.left() + 42.0, r.top() + 42.0), ic::MAGNIFYING_GLASS, 22.0, th.text2); let id = Id::unique("search-in"); let ir = Rect::from_min_size(pos2(r.left() + 70.0, r.top() + 22.0), vec2(r.width() - 104.0, 40.0));
-        if !self.search.open { text(&p, ir.left_center(), Align2::LEFT_CENTER, &self.search.q, 21.0, 560.0, th.text); return } if self.search.q.is_empty() { text(&p, ir.left_center(), Align2::LEFT_CENTER, "Songs, albums, artists", 21.0, 430.0, th.text3); }
-        let (up, down, enter) = if live {
-            ui.input_mut(|i| (
-                i.consume_key(Modifiers::NONE, Key::ArrowUp),
-                i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                i.consume_key(Modifiers::NONE, Key::Enter),
-            ))
-        } else { (false, false, false) };
-        if live {
-            let e = input(ui, id, "Search your library", ir, &mut self.search.q, 21.0, 560.0, &th, false);
-            if !e.has_focus() { e.request_focus() }
-            if e.changed() { self.search.typed = self.now; self.ctx.request_repaint() }
-        } else {
-            text(&p, ir.left_center(), Align2::LEFT_CENTER, &self.search.q, 21.0, 560.0, th.text);
-        }
-
-        let query = self.search.q.trim();
-        let changed = query != self.search.sent;
-        if changed {
-            self.search.sent.clear();
-            self.search.result = None;
-            self.search.sel = None;
-        }
-        if !query.is_empty() && (changed || enter && matches!(self.search.result, Some(Err(_)))) {
-            if enter || self.now - self.search.typed >= 0.12 {
-                let query = query.to_owned();
-                self.search.sent = query.clone();
-                self.search.result = None;
-                self.search.serial += 1;
-                let serial = self.search.serial;
-                self.net.go(move |a| Msg::Found(serial, a.search(&query)));
-            } else {
-                self.ctx.request_repaint_after_secs(0.05);
-            }
-        }
-
-        let list = Rect::from_min_max(pos2(r.left(), r.top() + 76.0), r.max - vec2(0.0, 8.0));
-        let cp = p.with_clip_rect(list);
-        let found = self.search.result.as_ref().and_then(|r| r.as_ref().ok());
-        if let Some(f) = found && !(f.artists.is_empty() && f.albums.is_empty() && f.songs.is_empty()) {
-            let (artists, albums, songs) = (f.artists.clone(), f.albums.clone(), f.songs.clone());
-            let song_start = artists.len() + albums.len();
-            let n = song_start + songs.len();
-            if down { self.search.sel = Some(self.search.sel.map_or(0, |i| (i + 1) % n)) }
-            if up { self.search.sel = Some(self.search.sel.map_or(n - 1, |i| (i + n - 1) % n)) }
-            let mut activate = self.search.sel.filter(|_| enter);
-            // Long result lists follow the selection.
-            let selected = self.search.sel.unwrap_or(0) as f32 * 58.0;
-            let want = (selected + 74.0 - list.height()).max(0.0);
-            let off = self.m.to(Id::unique("search-off"), want, FLOW);
-            let y0 = r.top() + 84.0 - off;
-            let gy = self.m.to(Id::unique("search-sel"), selected, Spec { k: 620.0, c: 44.0 });
-            if self.search.sel.is_some() {
-                mould(&cp, &th, Rect::from_min_size(pos2(r.left() + 14.0, y0 + gy), vec2(r.width() - 28.0, 56.0)), 20.0, 1.0, 4.5);
-            }
-            let moved = ui.input(|i| i.pointer.is_moving());
-            for i in 0..n {
-                let row = Rect::from_min_size(pos2(r.left() + 12.0, y0 + i as f32 * 58.0), vec2(r.width() - 24.0, 56.0));
-                if !row.intersects(list) { continue }
-                let id = Id::unique(("found", i));
-                let h = hit(ui, id, row.intersect(list), live);
-                if h.over && moved { self.search.sel = Some(i) }
-                if h.click { activate = Some(i) }
-                let cover = Rect::from_center_size(row.left_center() + vec2(34.0, 0.0), Vec2::splat(42.0));
-                let (kind, title, sub, art) = if i < artists.len() {
-                    let x = &artists[i];
-                    ("Artist", &x.name, count(x.albums as usize, "album"), self.albums_by(&x.id).next().map(|a| a.cover.clone()))
-                } else if i < song_start {
-                    let x = &albums[i - artists.len()];
-                    ("Album", &x.name, x.artist.clone(), Some(x.cover.clone()))
-                } else {
-                    let x = &songs[i - song_start];
-                    ("Song", &x.title, x.artist.clone(), Some(self.art(x)))
-                };
-                let label = format!("{kind}, {title}, {sub}");
-                tag(ui, id, Role::Button, &label);
-                if self.search.sel == Some(i) { announce(ui, Id::unique("search-now"), Rect::from_min_size(row.min, Vec2::splat(1.0)), &format!("{label}, {} of {n}", i + 1), false) }
-                if let Some(art) = &art { self.cover(&cp, art, Slab::new(cover, if kind == "Artist" { 21.0 } else { 9.0 }), Size::S, a) }
-                text_in(&cp, pos2(cover.right() + 16.0, row.center().y - 9.0), Align2::LEFT_CENTER, title, 15.5, 540.0, th.text, 430.0);
-                text_in(&cp, pos2(cover.right() + 16.0, row.center().y + 11.0), Align2::LEFT_CENTER, &sub, 13.5, 430.0, th.text2, 430.0);
-                text(&cp, row.right_center() - vec2(18.0, 0.0), Align2::RIGHT_CENTER, kind, 13.0, 430.0, th.text2);
-                if h.alt && i >= artists.len() {
-                    let item = if i < song_start { Thing::Album(albums[i - artists.len()].clone()) } else {
-                        Thing::Song { song: songs[i - song_start].clone(), list: None, queue: None }
-                    };
-                    self.open_menu(h.at.unwrap_or(row.center()), item);
-                }
-            }
-            if let Some(i) = activate {
-                self.search.open = false;
-                if i < artists.len() {
-                    self.go(Page::Artist(artists[i].id.clone()), None);
-                } else if i < song_start {
-                    let x = &albums[i - artists.len()];
-                    let cover = Rect::from_center_size(pos2(r.left() + 46.0, y0 + i as f32 * 58.0 + 28.0), Vec2::splat(42.0));
-                    self.go(Page::Album(x.id.clone()), Some((x.id.clone(), cover)));
-                } else {
-                    self.play_all(&songs, i - song_start, false);
-                }
-            }
-        } else if !self.search.q.trim().is_empty() {
-            let status = match &self.search.result {
-                Some(Ok(_)) => "No matches. Try fewer letters.",
-                Some(Err(error)) => error,
-                None => "Searching…",
-            };
-            let label = text_in(&cp, pos2(r.left() + 36.0, r.top() + 110.0), Align2::LEFT_CENTER, status, 16.0, 430.0, th.text2, r.width() - 72.0);
-            announce(ui, Id::unique("search-status"), label, status, false);
-        }
-    }
-    fn shade(&self, ui: &Ui, a: f32) { ui.painter().with_clip_rect(self.win).rect_filled(self.win, 0.0, alpha(self.th.shade, mix(0.46, 0.58, self.th.dark) * a)); }
+    pub fn shade(&self, ui: &Ui, a: f32) { ui.painter().with_clip_rect(self.win).rect_filled(self.win, 0.0, alpha(self.th.shade, mix(0.46, 0.58, self.th.dark) * a)); }
 
     // ---- menus ---------------------------------------------------------------------------------
     pub fn open_menu(&mut self, at: Pos2, what: Thing) { let back = self.ctx.memory(|m| m.focused()); self.menu = Some(Menu { at, what, since: self.now, back, fresh: true }) }

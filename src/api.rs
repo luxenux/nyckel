@@ -17,7 +17,7 @@ pub struct Album { pub id: String, pub name: String, pub artist: String, pub art
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Song { pub id: String, pub title: String, pub artist: String, pub artist_id: String, pub album: String, pub album_id: String, pub cover: String, pub secs: f32, pub track: u32, pub starred: bool, pub suffix: String, pub gain: f32, pub album_gain: f32, pub rating: u8, pub genre: String, pub entry: String, pub live: String }
 #[derive(Clone, Debug, Default)]
-pub struct Artist { pub id: String, pub name: String, pub albums: u32 }
+pub struct Artist { pub id: String, pub name: String, pub albums: u32, pub cover: String }
 #[derive(Clone, Debug, Default)]
 pub struct Playlist { pub id: String, pub name: String, pub songs: u32, pub locked: bool }
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -27,8 +27,13 @@ pub struct Station { pub id: String, pub name: String, pub url: String }
 /// A song and what the server knows about its plays: how many ever, when the last one was, and when the song came. `by` is its first artist alone.
 #[derive(Clone, Debug, Default)]
 pub struct Count { pub song: Arc<Song>, pub by: String, pub year: u32, pub plays: u32, pub last: String, pub added: String }
-#[derive(Default)]
-pub struct Found { pub artists: Vec<Artist>, pub albums: Vec<Arc<Album>>, pub songs: Vec<Arc<Song>> }
+/// What a search found. `more` says for which of songs, albums and artists the server has further ones.
+#[derive(Clone, Debug, Default)]
+pub struct Found { pub artists: Vec<Artist>, pub albums: Vec<Arc<Album>>, pub songs: Vec<Arc<Song>>, pub more: [bool; 3] }
+/// An artist the library has no albums by: the name, the albums to be had, and some songs.
+pub type Visitor = (String, Vec<Arc<Album>>, Vec<Arc<Song>>);
+/// Octo-Fiesta gives everything that isn't in the library yet an id of its own kind.
+pub fn outside(id: &str) -> bool { id.strip_prefix("ext-").is_some_and(|id| id.split_once('-').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())) }
 
 impl Song {
     pub fn to_json(&self) -> Value { json!({ "id": self.id, "title": self.title, "artist": self.artist, "artistId": self.artist_id, "album": self.album, "albumId": self.album_id, "coverArt": self.cover, "duration": self.secs, "track": self.track, "suffix": self.suffix, "genre": self.genre, "userRating": self.rating, "starred": if self.starred { json!("yes") } else { Value::Null }, "replayGain": { "trackGain": self.gain, "albumGain": self.album_gain }, "live": self.live }) }
@@ -44,11 +49,11 @@ pub(crate) fn n(v: &Value, k: &str) -> u32 { v[k].as_u64().unwrap_or(0) as u32 }
 pub(crate) fn list<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> { v[k].as_array().into_iter().flatten() }
 fn album(v: &Value) -> Arc<Album> {
     let mut genres: Vec<String> = list(v, "genres").map(|g| s(g, "name")).filter(|g| !g.is_empty()).collect(); if genres.is_empty() && v["genre"].is_string() { genres.push(s(v, "genre")) }
-    Arc::new(Album { id: s(v, "id"), name: s(v, "name"), artist: s(v, "artist"), artist_id: s(v, "artistId"), cover: s(v, "coverArt"), year: n(v, "year"), songs: n(v, "songCount"), secs: n(v, "duration"), created: s(v, "created"), genres, starred: v["starred"].is_string(), rating: n(v, "userRating").min(5) as u8 })
+    Arc::new(Album { id: s(v, "id"), name: s(v, "name"), artist: s(v, "artist").trim_start_matches("🎵 ").into(), artist_id: s(v, "artistId"), cover: s(v, "coverArt"), year: n(v, "year"), songs: n(v, "songCount"), secs: n(v, "duration"), created: s(v, "created"), genres, starred: v["starred"].is_string(), rating: n(v, "userRating").min(5) as u8 })
 }
 fn song(v: &Value) -> Arc<Song> { let gain = |k: &str| v["replayGain"][k].as_f64().unwrap_or(0.0) as f32; Arc::new(Song { id: s(v, "id"), title: s(v, "title"), artist: s(v, "artist"), artist_id: s(v, "artistId"), album: s(v, "album"), album_id: s(v, "albumId"), cover: s(v, "coverArt"), secs: v["duration"].as_f64().unwrap_or(0.0) as f32, track: n(v, "track"), starred: v["starred"].is_string(), suffix: s(v, "suffix"), gain: gain("trackGain"), album_gain: gain("albumGain"), rating: n(v, "userRating").min(5) as u8, genre: s(v, "genre"), ..Default::default() }) }
 fn counted(v: &Value) -> Count { let by = list(v, "artists").next().map(|a| s(a, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| s(v, "artist")); Count { song: song(v), by, year: n(v, "year"), plays: n(v, "playCount"), last: s(v, "played"), added: s(v, "created") } }
-fn artist(v: &Value) -> Artist { Artist { id: s(v, "id"), name: s(v, "name"), albums: n(v, "albumCount") } }
+fn artist(v: &Value) -> Artist { Artist { id: s(v, "id"), name: s(v, "name"), albums: n(v, "albumCount"), cover: s(v, "coverArt") } }
 pub fn enc(t: &str) -> String { t.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 pub fn random_hex(bytes: usize) -> String {
     let mut seed = vec![0u8; bytes];
@@ -108,7 +113,7 @@ impl Api {
     pub fn open(&self, url: &str) -> R<ureq::http::Response<ureq::Body>> { self.send("GET", url, &[], None) }
     /// Octo-Fiesta's external IDs can trigger a provider download before it sends any audio.
     pub fn downloads_on_demand(&self, song: &Song) -> bool {
-        !self.jf() && song.id.strip_prefix("ext-").is_some_and(|id| id.split_once('-').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty()))
+        !self.jf() && outside(&song.id)
     }
     pub fn open_stream(&self, url: &str, downloads_on_demand: bool) -> R<ureq::http::Response<ureq::Body>> {
         if !downloads_on_demand { return self.open(url) }
@@ -180,14 +185,26 @@ impl Api {
             out.extend(rows.iter().map(|r| (s(r, "mediaFileId"), r["submissionTime"].as_i64().unwrap_or(0)))); if rows.len() < 5000 || out.len() == seen { return Ok(out) } seen = out.len();
         }
     }
-    pub fn search(&self, q: &str) -> R<Found> {
-        if self.jf() { return jellyfin::search(self, q) } let v = self.get("search3", &format!("&query={}&artistCount=3&albumCount=4&songCount=6", enc(q)))?; let v = &v["searchResult3"];
-        Ok(Found { artists: list(v, "artist").map(artist).collect(), albums: list(v, "album").map(album).collect(), songs: list(v, "song").map(song).collect() })
+    /// Up to `k` songs, albums and artists each, from the `from`th on. This only ever lists: a server that fetches music
+    /// from elsewhere does so when a song is played. Songs from elsewhere all come with the first page, and again with
+    /// every other, so whoever puts pages together has to leave out what they have.
+    pub fn search(&self, q: &str, from: usize, k: usize) -> R<Found> {
+        if self.jf() { return jellyfin::search(self, q, from, k) }
+        let v = self.get("search3", &format!("&query={}&artistCount={k}&albumCount={k}&songCount={k}&artistOffset={from}&albumOffset={from}&songOffset={from}", enc(q)))?;
+        let v = &v["searchResult3"]; let full = |kind: &str| list(v, kind).filter(|x| x["id"].as_str().is_some_and(|id| !outside(id))).count() >= k;
+        Ok(Found { artists: list(v, "artist").map(artist).collect(), albums: list(v, "album").map(album).collect(), songs: list(v, "song").map(song).collect(), more: [full("song"), full("album"), full("artist")] })
+    }
+    pub fn visit(&self, id: &str) -> R<Visitor> {
+        if self.jf() { return jellyfin::visit(self, id) }
+        let v = self.get("getArtist", &format!("&id={}", enc(id)))?; let v = &v["artist"]; let name = s(v, "name"); let mut albums: Vec<_> = list(v, "album").map(album).collect(); albums.sort_by_key(|a| std::cmp::Reverse(a.year));
+        let mut songs: Vec<_> = self.get("getTopSongs", &format!("&count=50&artist={}", enc(&name))).map(|v| list(&v["topSongs"], "song").map(song).collect()).unwrap_or_default();
+        if songs.is_empty() { for a in albums.iter().take(6) { songs.extend(self.album_songs(&a.id).unwrap_or_default().into_iter().filter(|s| s.artist.contains(&name))) } }
+        Ok((name, albums, songs))
     }
     /// Songs that go well with this one. Servers without a recommender fall back to the same genre.
     pub fn similar(&self, x: &Song) -> R<Vec<Arc<Song>>> {
         let mut v = if self.jf() { jellyfin::similar(self, &x.id)? } else { self.get("getSimilarSongs", &format!("&id={}&count=50", enc(&x.id))).map(|v| list(&v["similarSongs"], "song").map(song).collect()).unwrap_or_default() };
-        v.retain(|y| y.id != x.id); if v.len() < 5 && !x.genre.is_empty() { v = self.genre_songs(&x.genre, 200)?; v.retain(|y| y.id != x.id); if v.len() > 50 { let step = v.len() / 50; v = v.into_iter().step_by(step.max(1)).take(50).collect() } }
+        v.retain(|y| y.id != x.id && !self.downloads_on_demand(y)); if v.len() < 5 && !x.genre.is_empty() { v = self.genre_songs(&x.genre, 200)?; v.retain(|y| y.id != x.id); if v.len() > 50 { let step = v.len() / 50; v = v.into_iter().step_by(step.max(1)).take(50).collect() } }
         if v.len() < 5 { v = self.random(50)?; v.retain(|y| y.id != x.id) } v.insert(0, Arc::new(x.clone())); Ok(v)
     }
     pub fn star(&self, what: What, id: &str, on: bool) -> R<()> { if self.jf() { return jellyfin::star(self, id, on) } let k = match what { What::Song => "id", What::Album => "albumId" }; self.get(if on { "star" } else { "unstar" }, &format!("&{k}={}", enc(id))).map(drop) }
@@ -338,13 +355,23 @@ mod tests {
         assert_eq!(login(&pretend(|_| (404, "")), "friend"), Err("That address answered, but not like a music server.".into()));
         assert_eq!(login(&pretend(|_| (503, "")), "friend"), Err("The server answered with error 503.".into()));
     }
-    /// NYCKEL_ADDRESS=music.example.com cargo test finds_a_real_server -- --ignored
+    #[test]
+    fn searching_only_lists() {
+        // The first page is full of the library's own songs; what comes from elsewhere doesn't count, as it all comes at once.
+        let at = pretend(|l| (200, if l.contains("/rest/stream") || l.contains("/rest/download") || l.contains("/rest/star") { panic!("{l}") } else if l.contains("songCount=2&") && l.contains("songOffset=0") {
+            r#"{"subsonic-response":{"status":"ok","version":"1.16.1","searchResult3":{"song":[{"id":"1","title":"A"},{"id":"2","title":"B"},{"id":"ext-deezer-song-3","title":"C"}],"album":[{"id":"ext-deezer-album-1","name":"D"},{"id":"ext-deezer-album-2","name":"E"}],"artist":[{"id":"ext-deezer-artist-1","name":"F","albumCount":0,"coverArt":"ext-deezer-artist-1"}]}}}"#
+        } else { r#"{"subsonic-response":{"status":"ok","version":"1.16.1","searchResult3":{}}}"# }));
+        let a = Api::login(&at, "friend", "x", String::new(), Default::default()).unwrap(); let f = a.search("a b", 0, 2).unwrap(); assert_eq!((f.songs.len(), f.albums.len(), f.artists.len(), f.more), (3, 2, 1, [true, false, false])); assert_eq!(f.artists[0].cover, "ext-deezer-artist-1");
+        let f = a.search("a b", 2, 2).unwrap(); assert!(f.songs.is_empty() && f.more == [false; 3]);
+        assert!(outside("ext-deezer-song-3") && !["ext-", "ext-deezer", "ext--3", "1", "text-a-b"].iter().any(|i| outside(i)));
+    }
     #[test]
     fn songs_filled_in_from_elsewhere_stay_on_their_album() {
         let at = pretend(|l| (200, if l.contains("/rest/getAlbum?") { r#"{"subsonic-response":{"status":"ok","version":"1.16.1","album":{"id":"a1","song":[{"id":"s1","title":"Have You Ever","album":"Americana","albumId":"a1"},{"id":"ext-deezer-song-7","title":"Staring at the Sun","album":"Americana","albumId":"ext-deezer-album-3"}]}}}"# } else { r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"# }));
         let a = Api::login(&at, "friend", "x", String::new(), Default::default()).unwrap(); let songs = a.album_songs("a1").unwrap();
         assert!(songs.len() == 2 && songs.iter().all(|s| s.album_id == "a1"), "{songs:?}"); assert!(a.downloads_on_demand(&songs[1]), "still fetched from where it is");
     }
+    /// NYCKEL_ADDRESS=music.example.com cargo test finds_a_real_server -- --ignored
     #[test] #[ignore]
     fn finds_a_real_server() { let a = std::env::var("NYCKEL_ADDRESS").expect("NYCKEL_ADDRESS"); Api::new(Server::default(), String::new(), Default::default()).probe(&format!("https://{a}")).map(|k| println!("{a}: {}", if k == Kind::Subsonic { "Subsonic" } else { "Jellyfin" })).unwrap() }
     #[test]

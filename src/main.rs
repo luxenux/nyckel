@@ -8,6 +8,7 @@ mod color;
 mod covers;
 mod diary;
 mod eq;
+mod find;
 mod gl;
 mod jellyfin;
 mod launch;

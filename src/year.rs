@@ -1,14 +1,21 @@
 //! A year of listening, told one screen at a time, with a picture to keep at the end.
-use crate::{api::Api, app::*, color::{Palette, Theme, lerp}, covers::{self, Size}, diary::{self, History, Moment, Top, Year}, gl::{self, Field, Off}, motion::*, overlay::Dialog, store, welcome::{COMMA, DIGIT, Letters, SINK}, widgets::*};
+use crate::{api::{Api, Song}, app::*, audio::Cmd, color::{Palette, Theme, lerp}, covers::{self, Size}, diary::{self, History, Moment, Top, Year}, gl::{self, Field, Off}, motion::*, overlay::Dialog, store, welcome::{COMMA, DIGIT, Letters, SINK}, widgets::*};
 use crossbeam_channel::bounded;
 use egui::*;
-use std::{sync::Arc, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{collections::HashSet, sync::Arc, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Card { Hello, Time, Artist, Songs, Album, Sound, Hours, Poster }
 /// The year being looked back on. `sum` arrives once the server's play counts are in; until then there is only the first card. `spare` is what was there before
 /// a full history was asked for, in case that goes wrong.
-pub struct Look { year: i32, sum: Option<Result<Arc<Year>, String>>, cards: Vec<Card>, step: usize, was: Option<usize>, at: f64, saving: bool, listed: bool, spare: Option<Arc<Year>> }
+pub struct Look { year: i32, sum: Option<Result<Arc<Year>, String>>, cards: Vec<Card>, step: usize, was: Option<usize>, at: f64, saving: bool, listed: bool, spare: Option<Arc<Year>>, music: Music }
+/// Who has the floor: the songs that go with the parts, nobody because they were paused, or whatever is in the queue.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+enum Floor { #[default] Clips, Held, Queue }
+/// The songs that go with the parts, one for each. `want` was asked for and `now` is heard, since when and under which number. `missed` counts the ones in a row that
+/// wouldn't play, and `resume` is whether there was music on before, which comes back at the end. None of it counts as listening.
+#[derive(Default)]
+struct Music { floor: Floor, songs: Vec<Option<Arc<Song>>>, want: Option<String>, now: Option<(Arc<Song>, f64, u64)>, missed: u8, resume: bool }
 /// What every card is drawn with. `gone` runs to 1 while a card makes way for the next one.
 struct Scene { p: Painter, x0: f32, x1: f32, h: f32, lamp: Pos2, since: f64, gone: f32, live: bool, th: Theme, year: i32 }
 impl Scene { fn y(&self, k: f32) -> f32 { self.h * k } fn wide(&self) -> f32 { self.x1 - self.x0 } }
@@ -17,6 +24,18 @@ impl Scene { fn y(&self, k: f32) -> f32 { self.h * k } fn wide(&self) -> f32 { s
 fn cards(y: &Year) -> Vec<Card> {
     if y.plays == 0 { return vec![Card::Hello] } let mut v = vec![Card::Hello, Card::Time];
     for (on, c) in [(!y.artists.is_empty(), Card::Artist), (!y.songs.is_empty(), Card::Songs), (!y.albums.is_empty(), Card::Album), (!y.genres.is_empty(), Card::Sound), (y.habits.is_some(), Card::Hours)] { if on { v.push(c) } } v.push(Card::Poster); v
+}
+/// Picks a song for every card from what the card is about, each a different one while there are enough.
+fn accompany(y: &Year, cards: &[Card], ok: impl Fn(&Song) -> bool) -> Vec<Option<Arc<Song>>> {
+    let all: Vec<&Arc<Song>> = y.songs.iter().map(|t| &t.song).filter(|s| ok(s)).collect(); let same = |a: &str, b: &str| !a.is_empty() && a.to_lowercase() == b.to_lowercase();
+    let like = |t: Option<&Top>, is: &dyn Fn(&Song, &Song) -> bool| -> Vec<Arc<Song>> { let Some(t) = t else { return vec![] }; all.iter().copied().filter(|s| is(s, &t.song)).chain(Some(&t.song).filter(|s| ok(s))).cloned().collect() };
+    let by = |a: &Song, b: &Song| if a.artist_id.is_empty() { same(&a.artist, &b.artist) } else { a.artist_id == b.artist_id }; let on = |a: &Song, b: &Song| if a.album_id.is_empty() { same(&a.album, &b.album) } else { a.album_id == b.album_id };
+    let mut used: HashSet<String> = HashSet::new(); let mut out = vec![None; cards.len()];
+    for c in [Card::Songs, Card::Album, Card::Artist, Card::Sound, Card::Time, Card::Hello, Card::Hours, Card::Poster] {
+        let Some(i) = cards.iter().position(|x| *x == c) else { continue };
+        let fit = match c { Card::Songs => all.first().map(|s| vec![Arc::clone(s)]).unwrap_or_default(), Card::Album => like(y.albums.first(), &on), Card::Artist => like(y.artists.first(), &by), Card::Time => like(y.artists.get(1), &by), Card::Sound => y.genres.first().map(|g| all.iter().copied().filter(|s| same(&s.genre, &g.0)).cloned().collect()).unwrap_or_default(), _ => vec![] };
+        let new = |s: &&Arc<Song>| !used.contains(&s.id); let song = fit.iter().find(new).or(fit.first()).or(all.iter().copied().find(new)).or(all.first().copied()).cloned(); if let Some(s) = &song { used.insert(s.id.clone()); } out[i] = song;
+    } out
 }
 fn long(secs: f64) -> String { let h = (secs / 3600.0).round() as usize; match (h / 24, h % 24) { (0, 0) => "less than an hour".into(), (0, h) => count(h, "hour"), (d, 0) => count(d, "day"), (d, h) => format!("{} and {}", count(d, "day"), count(h, "hour")) } }
 fn minutes(y: &Year) -> usize { (y.secs / 60.0).round().max(1.0) as usize }
@@ -61,7 +80,8 @@ impl App {
     /// The year Home invites to look back on, around the end of it, unless that was put away.
     pub fn invited(&self) -> Option<i32> { self.season.filter(|y| *y != self.cfg.past) }
     pub fn look_back(&mut self, year: i32) {
-        self.search.open = false; self.queue_open = false; self.stage = false; self.menu = None; self.look = Some(Look { year, sum: None, cards: vec![Card::Hello], step: 0, was: None, at: self.now, saving: false, listed: false, spare: None }); self.flow += 1.6; self.count_year(year, None)
+        let music = self.look.take().map(|l| l.music).unwrap_or(Music { floor: if self.cfg.clips { Floor::Clips } else { Floor::Queue }, ..Default::default() });
+        self.search.open = false; self.queue_open = false; self.stage = false; self.menu = None; self.look = Some(Look { year, sum: None, cards: vec![Card::Hello], step: 0, was: None, at: self.now, saving: false, listed: false, spare: None, music }); self.flow += 1.6; self.count_year(year, None)
     }
     /// Has the year added up again from every play the server wrote down. The password is only used for that.
     pub fn read_history(&mut self, year: i32, at: String, pass: String) { let i = self.cfg.active; if let Some(x) = self.cfg.servers.get_mut(i) { x.direct = if at == x.base { String::new() } else { at.clone() }; self.cfg.save() } if let Some(l) = &mut self.look { l.spare = l.sum.take().and_then(Result::ok); l.cards = vec![Card::Hello]; (l.step, l.was, l.at) = (0, None, self.now) } self.count_year(year, Some((at, pass))) }
@@ -73,14 +93,62 @@ impl App {
         });
     }
     pub fn added_up(&mut self, key: &str, year: i32, r: Result<Year, String>) { if key != self.net.api.server.key() { return } self.years = diary::years(key, &Moment::now()); let Some(l) = self.look.as_mut().filter(|l| l.year == year) else { return };
-        let r = match (r, l.spare.take()) { (Ok(y), _) => Ok(Arc::new(y)), (Err(e), Some(y)) => { self.toast = Some((e, self.now)); Ok(y) } (Err(e), None) => Err(e) }; if let Ok(y) = &r { l.cards = cards(y) } l.sum = Some(r)
+        let r = match (r, l.spare.take()) { (Ok(y), _) => Ok(Arc::new(y)), (Err(e), Some(y)) => { self.toast = Some((e, self.now)); Ok(y) } (Err(e), None) => Err(e) }; // Songs that would have to be downloaded to the server first are left out.
+        if let Ok(y) = &r { l.cards = cards(y); let a = &self.net.api; l.music.songs = accompany(y, &l.cards, |s| s.live.is_empty() && !a.downloads_on_demand(s)) } l.sum = Some(r); self.follow_card()
     }
     /// Goes back to the library. Reloading the fonts drops the very large letters from the glyph atlas.
-    pub fn close_year(&mut self) { if self.look.take().is_some() { self.since = self.now; self.ctx.set_fonts(fonts()) } }
-    fn leaf(&mut self, by: i32) { let Some(l) = &mut self.look else { return }; let to = l.step as i32 + by; if to < 0 || to >= l.cards.len() as i32 { return } l.was = Some(l.step); l.step = to as usize; l.at = self.now; if !self.m.reduce { self.flow += 1.6 } }
+    pub fn close_year(&mut self) {
+        let Some(l) = self.look.take() else { return }; self.since = self.now; self.ctx.set_fonts(fonts()); if l.music.want.is_some() { self.hush_clips() } if l.music.resume && !self.playing { self.toggle() }
+    }
+
+    // ---- the music that goes with it -----------------------------------------------------------
+    /// Whether the year has the floor, so that the usual controls are about its songs and not the queue.
+    pub fn clips(&self) -> bool { self.look.as_ref().is_some_and(|l| match l.music.floor { Floor::Clips => l.music.want.is_some(), Floor::Held => true, Floor::Queue => false }) }
+    /// The song that is heard along with the year, since when, and its number for the desktop.
+    pub fn sounding(&self) -> Option<(Arc<Song>, f64, u64)> { self.look.as_ref()?.music.now.clone() }
+    /// Whether anything is playing, from the queue or along with the year.
+    pub fn sounds(&self) -> bool { self.playing || self.look.as_ref().is_some_and(|l| l.music.now.is_some()) }
+    /// Ends the clip. If the music was about to make way for it, it stays.
+    fn hush_clips(&mut self) { self.audio.send(Cmd::Clip(None)); if self.playing { self.audio.send(Cmd::Play(true)) } }
+    /// Has the song of the part on screen played, or none.
+    fn follow_card(&mut self) {
+        let Some(l) = &mut self.look else { return }; let m = &mut l.music; let song = if m.floor == Floor::Clips { m.songs.get(l.step).cloned().flatten() } else { None }; let id = song.as_ref().map(|s| s.id.clone()); if id == m.want { return }
+        m.want = id; if song.is_some() { self.audio.send(Cmd::Clip(song)) } else { m.now = None; self.hush_clips() }
+    }
+    /// Hears from the player that a clip began, or that it is over or wouldn't play.
+    pub fn clip(&mut self, id: &str, on: bool) {
+        let now = self.now; let Some(l) = &mut self.look else { return }; let m = &mut l.music;
+        if on {
+            let there = m.songs.get(l.step).cloned().flatten().filter(|s| s.id == id && m.want.as_deref() == Some(id)); if let Some(s) = there { m.missed = 0; self.uid += 1; if m.now.as_ref().is_none_or(|n| n.0.id != id) { m.now = Some((s, now, self.uid)) } }
+            // The music has made way, and waits where it was.
+            if self.playing && m.floor == Floor::Clips { m.resume = true; self.playing = false; self.report() } return
+        }
+        if m.want.as_deref() != Some(id) { return } m.want = None; m.now = None; m.missed += 1; if m.missed > 3 { return }
+        // Someone who stays gets the next of their songs.
+        let Some(Ok(y)) = &l.sum else { return }; let a = &self.net.api; let v: Vec<&Arc<Song>> = y.songs.iter().map(|t| &t.song).filter(|s| s.live.is_empty() && !a.downloads_on_demand(s)).collect(); let at = v.iter().position(|s| s.id == id).map_or(0, |i| i + 1);
+        if let Some(s) = v.get(at).or(v.first()) && let Some(x) = m.songs.get_mut(l.step) { *x = Some(Arc::clone(s)); self.follow_card() }
+    }
+    /// Pauses the songs of the year, or goes on with them. False if this is about the queue.
+    pub fn hold_clips(&mut self) -> bool {
+        let playing = self.playing; let Some(l) = &mut self.look else { return false }; let m = &mut l.music;
+        match m.floor { Floor::Queue => return false, Floor::Held => m.floor = Floor::Clips, Floor::Clips if m.want.is_none() && !(playing && l.sum.is_none()) => return l.sum.is_none(), Floor::Clips => { m.floor = Floor::Held; m.resume = false } } self.follow_card(); !playing
+    }
+    /// Leaves the floor to the queue, because something was picked to be played.
+    pub fn take_over(&mut self) { if let Some(l) = &mut self.look { l.music.floor = Floor::Queue; l.music.resume = false; self.follow_card() } }
+    /// Silences this screen, or has it play its songs. That is kept for the next time, unless it was other music that was silenced. What was on before comes back at the end either way.
+    fn switch_clips(&mut self, on: bool) {
+        let Some(m) = self.look.as_mut().map(|l| &mut l.music) else { return }; let queue = m.floor == Floor::Queue; m.missed = 0; if on || !queue { self.cfg.clips = on } if on && self.cfg.volume < 0.01 { self.mute() } self.cfg.save();
+        if !on && self.playing { if let Some(l) = &mut self.look { l.music.floor = Floor::Queue } self.toggle(); if let Some(l) = &mut self.look { l.music.resume = true } } if let Some(l) = &mut self.look { l.music.floor = if on { Floor::Clips } else { Floor::Held } } self.follow_card()
+    }
+    /// Plays one of the songs on a card for real, or pauses it if it is already heard.
+    fn pick(&mut self, all: &[Arc<Song>], i: usize) { if self.hears(&all[i].id) || self.song().is_some_and(|s| s.id == all[i].id) && !self.clips() { self.toggle() } else { self.shuffle = false; self.play_all(all, i, false) } }
+    fn hears(&self, id: &str) -> bool { match self.sounding() { Some(n) => n.0.id == id, None => self.playing && self.song().is_some_and(|s| s.id == id) } }
+
+    pub fn leaf(&mut self, by: i32) { let Some(l) = &mut self.look else { return }; let to = l.step as i32 + by; if to < 0 || to >= l.cards.len() as i32 { return } l.was = Some(l.step); l.step = to as usize; l.at = self.now; if !self.m.reduce { self.flow += 1.6 } self.follow_card() }
     pub fn year_keys(&mut self, ui: &Ui) {
         let (esc, next, prev, enter, space) = ui.input(|i| { let k = |k| i.key_pressed(k) && !i.modifiers.any(); (k(Key::Escape), k(Key::ArrowRight) || k(Key::PageDown), k(Key::ArrowLeft) || k(Key::PageUp) || k(Key::Backspace), k(Key::Enter), k(Key::Space)) }); let focused = ui.memory(|m| m.focused().is_some());
         if esc { if !self.close_menu() && !self.close_sheet() { self.close_year() } return } if self.covered() { return } if next || enter && !focused { self.leaf(1) } if prev { self.leaf(-1) } if space && !focused { self.toggle() }
+        let (v, m) = ui.input(|i| { let k = |k| i.key_pressed(k) && i.modifiers.command; (k(Key::ArrowUp) as i32 - k(Key::ArrowDown) as i32, i.key_pressed(Key::M) && !i.modifiers.any()) }); if v != 0 { self.set_volume(self.cfg.volume + v as f32 * 0.05); self.cfg.save() } if m { self.mute() }
     }
     /// Every card is lit by the cover it is about.
     pub fn year_colours(&mut self) -> Option<Palette> {
@@ -90,7 +158,7 @@ impl App {
     }
 
     pub fn year_ui(&mut self, ui: &mut Ui) {
-        let Some(l) = &self.look else { return }; let w = self.win; let calm = self.m.reduce; let (year, step, n, sum) = (l.year, l.step, l.cards.len(), l.sum.clone()); let t = (self.now - l.at) as f32;
+        let now = self.now; let Some(l) = &self.look else { return }; let w = self.win; let calm = self.m.reduce; let (year, step, n, sum) = (l.year, l.step, l.cards.len(), l.sum.clone()); let t = (self.now - l.at) as f32;
         let old = l.was.filter(|_| t < SINK && !calm); let since = l.at + if l.was.is_some() && !calm { SINK as f64 } else { 0.0 }; let card = l.cards[old.unwrap_or(step)]; let gone = if old.is_some() { self.m.moving = true; smooth(0.0, 1.0, t / SINK) } else { 0.0 };
         let lamp = self.lamp(ui, 0.55); let x0 = (w.width() * 0.075).max(56.0); let s = Scene { p: self.layer(ui, 1.0 - gone), x0, x1: w.right() - x0, h: w.height(), lamp, since, gone, live: old.is_none() && !self.covered(), th: self.th, year }; let th = self.th;
         // A click on nothing in particular turns the page, back on the left edge and on everywhere else.
@@ -105,10 +173,15 @@ impl App {
         let p = self.layer(ui, 1.0); let live = !self.covered();
         if n > 1 {
             // How far along this is.
-            let (a, b) = (x0, s.x1 - 72.0); let gap = 10.0; let one = (b - a - gap * (n - 1) as f32) / n as f32; say(ui, Id::unique("year-steps"), Rect::from_min_max(pos2(a, 34.0), pos2(b, 46.0)), Role::Label, &format!("Part {} of {n}", step + 1));
+            let (a, b) = (x0, s.x1 - 126.0); let gap = 10.0; let one = (b - a - gap * (n - 1) as f32) / n as f32; say(ui, Id::unique("year-steps"), Rect::from_min_max(pos2(a, 34.0), pos2(b, 46.0)), Role::Label, &format!("Part {} of {n}", step + 1));
             for i in 0..n { let r = Rect::from_min_size(pos2(a + i as f32 * (one + gap), 36.0), vec2(one, 8.0)); mould(&p, &th, r, 4.0, -1.0, 2.0); let k = self.m.flag(Id::unique(("year-step", i)), i <= step, SNAP).clamp(0.0, 1.0); if k > 0.02 { p.rect_filled(r.shrink(2.0).with_max_x(mix(r.left() + 2.0, r.right() - 2.0, k)), round(2.0), th.live); } }
         }
         if round_btn(ui, &p, &mut self.m, &th, Id::unique("year-close"), "Close", pos2(s.x1 - 22.0, 40.0), 44.0, ic::X, 18.0, th.text, 1.0, None, live).click { return self.close_year() }
+        if n > 1 {
+            let on = (self.playing || self.look.as_ref().is_some_and(|l| l.music.floor == Floor::Clips)) && self.cfg.volume >= 0.01; if round_btn(ui, &p, &mut self.m, &th, Id::unique("year-music"), if on { "Turn the music off" } else { "Turn the music on" }, pos2(s.x1 - 76.0, 40.0), 44.0, if on { ic::SPEAKER_HIGH } else { ic::SPEAKER_SLASH }, 18.0, th.text, 1.0, None, live).click { self.switch_clips(!on) }
+            // What is heard right now.
+            if let Some((song, at, _)) = self.sounding() && let e = smooth(0.0, 0.6, (now - at) as f32) && let line = if song.artist.is_empty() { song.title.clone() } else { format!("{} by {}", song.title, song.artist) } && e > 0.0 { let q = self.layer(ui, e); let r = text_in(&q, pos2(s.x1, 82.0), Align2::RIGHT_CENTER, &line, 14.5, 500.0, th.text2, s.wide() * 0.42); icon(&q, pos2(r.left() - 15.0, 82.0), ic::MUSIC_NOTE, 15.0, th.mark); say(ui, Id::unique("year-heard"), r, Role::Label, &format!("Playing {line}")) }
+        }
         if step > 0 {
             let y = w.bottom() - 58.0; let last = step + 1 == n; let c = pos2(s.x1 - 30.0, y); if round_btn(ui, &p, &mut self.m, &th, Id::unique("year-back"), "Back", if last { c } else { c - vec2(76.0, 0.0) }, 52.0, ic::ARROW_LEFT, 20.0, th.text, 1.0, None, live).click { self.leaf(-1) }
             if !last { let r = Rect::from_center_size(c, Vec2::splat(60.0)); let id = Id::unique("year-next"); let h = hit(ui, id, r, live); tag(ui, id, Role::Button, "Next"); let lv = level(&mut self.m, id, &h, 0.86, false); mould_in(&p, &th, r, 30.0, lv, 7.0, th.accent); if h.focus { ring(&p, &th, r, 30.0) } icon(&p, c, ic::ARROW_RIGHT, 23.0, th.on_accent); if h.click { self.leaf(1) } }
@@ -183,15 +256,15 @@ impl App {
     }
     fn year_songs(&mut self, ui: &Ui, s: &Scene, y: &Arc<Year>) {
         let t = &y.songs[0]; let all: Vec<_> = y.songs.iter().map(|t| t.song.clone()).collect(); let told: Vec<String> = y.songs.iter().take(5).enumerate().map(|(i, t)| format!("{}: {} by {}, {}", i + 1, t.name, t.song.artist, count(t.plays as usize, "play"))).collect(); self.lead(ui, s, if y.songs.len() == 1 { "Your song of the year" } else { "Your songs of the year" }, &format!("{}.", told.join(". ")));
-        let side = s.y(0.42).min(s.wide() * 0.30); let r = Rect::from_min_size(pos2(s.x0 + 14.0, s.y(0.19) + 14.0), Vec2::splat(side)); let on = |a: &App, id: &str| a.playing && a.song().is_some_and(|x| x.id == id);
-        if self.mounted(ui, s, "song", t, r, &format!("Play {}", t.name)) { if self.song().is_some_and(|x| x.id == t.song.id) { self.toggle() } else { self.shuffle = false; self.play_all(&all, 0, false) } }
+        let side = s.y(0.42).min(s.wide() * 0.30); let r = Rect::from_min_size(pos2(s.x0 + 14.0, s.y(0.19) + 14.0), Vec2::splat(side)); let on = |a: &App, id: &str| a.hears(id);
+        if self.mounted(ui, s, "song", t, r, &format!("Play {}", t.name)) { self.pick(&all, 0) }
         let wide = side + 28.0; let (p, up) = self.rising(s, 0.25, 0); let g = layout(&p, &t.name, 29.0, 820.0, if on(self, &t.song.id) { s.th.mark } else { s.th.text }, wide, 2); let mut low = r.bottom() + 28.0 + up; let tall = g.size().y; p.galley(pos2(s.x0, low), g, s.th.text); low += tall + 4.0; low = self.link(ui, &p, pos2(s.x0, low), &t.song.artist, 17.0, &t.song.artist_id, s.live, wide).bottom(); if self.look.is_none() { return } text(&p, pos2(s.x0, low + 3.0), Align2::LEFT_TOP, &count(t.plays as usize, "play"), 16.0, 460.0, s.th.text2);
         let x = r.right() + 14.0 + 54.0; let tall = ((s.y(0.80) - s.y(0.19)) / 4.0).min(132.0);
         for (i, t) in y.songs.iter().enumerate().skip(1).take(4) {
             let (p, up) = self.rising(s, 0.15, i * 3); let b = Rect::from_min_max(pos2(x, s.y(0.19) + (i - 1) as f32 * tall + up), pos2(s.x1, s.y(0.19) + i as f32 * tall + up - 8.0)); let id = Id::unique(("year-song", i)); let h = hit(ui, id, b, s.live); let now = on(self, &t.song.id); tag_on(ui, id, Role::Button, &format!("Play {} by {}", t.name, t.song.artist), now); let lv = level(&mut self.m, id, &h, 0.0, now); mould(&p, &s.th, b, 26.0, lv, 6.0); if h.focus { ring(&p, &s.th, b, 26.0) }
             let c = Rect::from_center_size(pos2(b.left() + 62.0 + tall * 0.33, b.center().y), Vec2::splat(tall * 0.66)); text(&p, pos2(b.left() + 32.0, b.center().y), Align2::CENTER_CENTER, &(i + 1).to_string(), 26.0, 820.0, s.th.mark); let art = self.art(&t.song); cast(&p, &s.th, c, 12.0, 0.0, 4.0, p.opacity()); self.cover(&p, &art, Slab::new(c, 12.0), Size::M, 1.0);
             let n = text(&p, pos2(b.right() - 24.0, b.center().y), Align2::RIGHT_CENTER, &count(t.plays as usize, "play"), 16.0, 480.0, s.th.text2); let most = n.left() - c.right() - 38.0; text_in(&p, pos2(c.right() + 20.0, b.center().y - 12.0), Align2::LEFT_CENTER, &t.name, 21.0, 640.0, if now { s.th.mark } else { s.th.text }, most); text_in(&p, pos2(c.right() + 20.0, b.center().y + 14.0), Align2::LEFT_CENTER, &t.song.artist, 15.5, 440.0, s.th.text2, most);
-            if h.click { if self.song().is_some_and(|x| x.id == t.song.id) { self.toggle() } else { self.shuffle = false; self.play_all(&all, i, false) } }
+            if h.click { self.pick(&all, i) }
         }
     }
     fn year_album(&mut self, ui: &Ui, s: &Scene, y: &Arc<Year>) {
@@ -232,7 +305,7 @@ impl App {
         // Songs that were only ever fetched from outside the library can't go into a playlist on the server.
         let songs: Vec<_> = y.songs.iter().map(|t| t.song.clone()).collect(); let mine: Vec<String> = songs.iter().filter(|s| !s.id.starts_with("ext-")).map(|s| s.id.clone()).collect();
         if !mine.is_empty() { let (p, up) = self.rising(s, 0.3, 4); let (h, b) = big_pill(ui, &p, &mut self.m, &s.th, Id::unique("year-list"), pos2(x, low + up), ic::PLAYLIST, if listed { "Playlist made" } else { "Make a playlist" }, 60.0, false, s.live && !listed); if h.click { if let Some(l) = &mut self.look { l.listed = true } let name = format!("My top songs of {}", y.year); self.net.edit(move |a| { let r = a.new_playlist(&name, &mine); Msg::Changed(String::new(), false, r, format!("Created {name}")) }) } low = b.bottom() - up + 18.0 }
-        let (p, up) = self.rising(s, 0.3, 8); if big_pill(ui, &p, &mut self.m, &s.th, Id::unique("year-play"), pos2(x, low + up), ic::PLAY, "Play my top songs", 60.0, false, s.live).0.click { self.shuffle = false; self.play_all(&songs, 0, false); self.note(format!("Playing your top {}", count(songs.len(), "song"))) }
+        let (p, up) = self.rising(s, 0.3, 8); if big_pill(ui, &p, &mut self.m, &s.th, Id::unique("year-play"), pos2(x, low + up), ic::PLAY, "Play my top songs", 60.0, false, s.live).0.click { self.shuffle = false; self.play_list(&songs, false); self.note(format!("Playing your top {}", count(songs.len(), "song"))) }
     }
     /// Has the graphics card paint the picture, and saves it once the pixels are back.
     pub fn develop(&mut self, p: &Painter, year: i32, o: Off) {
@@ -251,6 +324,14 @@ mod tests {
     fn only_shows_what_there_is() {
         let top = Top { name: "Ada".into(), plays: 3, ..Default::default() }; let mut y = Year { year: 2026, ..Default::default() }; assert_eq!(cards(&y), [Card::Hello]);
         y.plays = 3; y.songs = vec![top.clone()]; assert_eq!(cards(&y), [Card::Hello, Card::Time, Card::Songs, Card::Poster]); y.artists = vec![top.clone()]; y.albums = vec![top]; y.genres = vec![("Folk".into(), 1.0)]; assert_eq!(cards(&y).len(), 7);
+    }
+    #[test]
+    fn every_part_has_a_song_of_its_own() {
+        let song = |id: &str, by: &str, on: &str, genre: &str| Arc::new(Song { id: id.into(), title: id.into(), artist: by.into(), artist_id: by.into(), album: on.into(), album_id: on.into(), genre: genre.into(), ..Default::default() }); let top = |s: &Arc<Song>| Top { name: s.title.clone(), plays: 3, song: s.clone(), ..Default::default() };
+        let v = [song("ext-1", "Ada", "A", "Folk"), song("1", "Ada", "A", "Folk"), song("2", "Ada", "A", "Folk"), song("3", "Ada", "B", "Folk"), song("4", "Bo", "C", "Jazz"), song("5", "Cy", "D", "Pop"), song("6", "Cy", "D", "Pop"), song("7", "Di", "E", "Pop")]; let mine = |s: &Song| !s.id.starts_with("ext-");
+        let all = [Card::Hello, Card::Time, Card::Artist, Card::Songs, Card::Album, Card::Sound, Card::Hours, Card::Poster]; let ids = |y: &Year, c: &[Card]| accompany(y, c, mine).into_iter().map(|s| s.map_or(String::new(), |s| s.id.clone())).collect::<Vec<_>>();
+        let mut y = Year { songs: v.iter().map(top).collect(), artists: vec![top(&v[0]), top(&v[4])], albums: vec![top(&v[0])], genres: vec![("pop".into(), 0.5)], ..Default::default() }; assert_eq!(ids(&y, &all), ["6", "4", "3", "1", "2", "5", "7", "1"], "the summary has none left, so the song of the year comes back"); assert_eq!(ids(&y, &all[..3]), ["2", "4", "1"]);
+        y.songs.truncate(2); assert_eq!(ids(&y, &all[2..5]), ["1", "1", "1"], "too few songs to go round"); y.songs.truncate(1); y.artists.truncate(1); assert_eq!(ids(&y, &all[2..5]), ["", "", ""], "a song that has to be downloaded first isn't played along");
     }
     #[test]
     fn says_how_long_that_is() { for (s, t) in [(600.0, "less than an hour"), (3600.0, "1 hour"), (7300.0, "2 hours"), (86400.0, "1 day"), (90000.0, "1 day and 1 hour"), (752400.0, "8 days and 17 hours")] { assert_eq!(long(s), t) } assert_eq!(day(7, 4), "4 July"); }

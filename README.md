@@ -92,10 +92,12 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 **Your library**
 - Albums, artists, songs, genres, playlists, favourites and star ratings
 - Internet radio, downloads, a sleep timer and several accounts
-- Search that answers as you type
+- Search that answers as you type, puts songs first and forgives typos. Press Enter to go through everything it found
+- With [Octo-Fiesta](https://github.com/V1ck3s/octo-fiesta) in front of your Navidrome or Subsonic server, search also finds songs you don't have yet. A small cloud marks them. Searching never downloads anything. Playing one downloads that song, and Nyckel only moves on by itself to songs that are already in your library
 
 **Your year in music**
 - In December and January, Home invites you to look back: how long you listened, and your artists, songs, albums and genres of the year
+- Every part plays one of your top songs of the year. The sound button turns that off, and your own music comes back when you close it
 - Save it as a picture, or turn your top songs into a playlist
 - Made on your own computer from your server's play counts. Servers only keep one total per song, so the first year can include older plays of songs you already had. A recent Navidrome also keeps a history of every play. Give Nyckel your password once more to read it, and the numbers are exact.
 

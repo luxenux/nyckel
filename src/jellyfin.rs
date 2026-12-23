@@ -1,7 +1,7 @@
 //! The Jellyfin side of `Api`. Sticks to calls that exist from 10.9 through 12, and to the sign-in
 //! header that Jellyfin 12 still accepts. Artists and genres are read off the albums, because the
 //! calls that used to list them are being retired.
-use crate::{api::*, lyrics::{self, Lyrics}};
+use crate::{api::*, find::fold, lyrics::{self, Lyrics}};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -72,10 +72,23 @@ pub fn all_genre_songs(a: &Api, name: &str) -> R<Vec<Arc<Song>>> {
     })
 }
 pub fn similar(a: &Api, id: &str) -> R<Vec<Arc<Song>>> { songs_of(get(a, &format!("/Items/{}/InstantMix?userId={}&limit=50&{SONG}", enc(id), a.server.uid))) }
-pub fn search(a: &Api, q: &str) -> R<Found> {
-    let ask = |kind: &str, f: &str, k: u32| items(a, &format!("includeItemTypes={kind}&searchTerm={}&limit={k}&{f}", enc(q)));
-    let ar = ask("MusicArtist", "fields=ChildCount", 3).map(|v| list(&v, "Items").map(|v| Artist { id: s(v, "Id"), name: s(v, "Name"), albums: n(v, "AlbumCount") }).collect()).unwrap_or_default();
-    Ok(Found { artists: ar, albums: list(&ask("MusicAlbum", ALBUM, 4)?, "Items").map(album).collect(), songs: songs_of(ask("Audio", SONG, 6))? })
+pub fn search(a: &Api, q: &str, from: usize, k: usize) -> R<Found> {
+    let ask = |kind: &str, f: &str| items(a, &format!("includeItemTypes={kind}&searchTerm={}&startIndex={from}&limit={k}&{f}", enc(q)));
+    let artists: Vec<Artist> = ask("MusicArtist", "fields=ChildCount").map(|v| list(&v, "Items").map(artist).collect()).unwrap_or_default();
+    let albums: Vec<_> = list(&ask("MusicAlbum", ALBUM)?, "Items").map(album).collect(); let mut songs = songs_of(ask("Audio", SONG))?;
+    let more = [songs.len() >= k, albums.len() >= k, artists.len() >= k];
+    // Jellyfin only looks at titles, so the songs of an artist asked for by name have to be added.
+    if from == 0 && let Some(x) = artists.iter().find(|x| fold(&x.name) == fold(q)) {
+        let by = songs_of(items(a, &format!("includeItemTypes=Audio&artistIds={}&limit={k}&{SONG}", enc(&x.id)))).unwrap_or_default();
+        songs.extend(by.into_iter().filter(|s| !songs.iter().any(|t| t.id == s.id)).collect::<Vec<_>>())
+    }
+    Ok(Found { artists, albums, songs, more })
+}
+fn artist(v: &Value) -> Artist { let id = s(v, "Id"); Artist { name: s(v, "Name"), albums: n(v, "AlbumCount"), cover: if v["ImageTags"]["Primary"].is_string() { id.clone() } else { String::new() }, id } }
+pub fn visit(a: &Api, id: &str) -> R<Visitor> {
+    let by = |kind: &str, f: &str| items(a, &format!("includeItemTypes={kind}&artistIds={}&limit=200&{f}", enc(id)));
+    let name = s(&get(a, &format!("/Items/{}?userId={}", enc(id), a.server.uid))?, "Name");
+    Ok((name, list(&by("MusicAlbum", ALBUM)?, "Items").map(album).collect(), songs_of(by("Audio", SONG))?))
 }
 pub fn star(a: &Api, id: &str, on: bool) -> R<()> { call(a, if on { "POST" } else { "DELETE" }, &format!("/UserFavoriteItems/{}?userId={}", enc(id), a.server.uid), None).map(drop) }
 
