@@ -29,5 +29,5 @@
   <supports><control>pointing</control><control>keyboard</control></supports>
   <requires><display_length compare="ge">980</display_length></requires>
   <content_rating type="oars-1.1"/>
-  <releases><release version="0.3.0" date="2026-12-23"><description><p>Updates itself. Nyckel looks for a new version when it starts and installs it in the background.</p></description></release><release version="0.2.1" date="2026-12-23"><description><p>Connects to servers that answer the first question with a 401, instead of saying the sign-in has expired.</p></description></release><release version="0.2.0" date="2026-12-22"><description><p>First public release.</p></description></release></releases>
+  <releases><release version="0.3.1" date="2026-12-23"><description><p>Lyrics light up word by word in every song with timed lyrics.</p></description></release><release version="0.3.0" date="2026-12-23"><description><p>Updates itself. Nyckel looks for a new version when it starts and installs it in the background.</p></description></release><release version="0.2.1" date="2026-12-23"><description><p>Connects to servers that answer the first question with a 401, instead of saying the sign-in has expired.</p></description></release><release version="0.2.0" date="2026-12-22"><description><p>First public release.</p></description></release></releases>
 </component>
