@@ -131,7 +131,6 @@ Nyckel keeps up to 128 MiB of cover art on disk across your servers. When it nee
 
 ## Not there yet
 
-- Media keys and lock screen controls on Windows and macOS (they work on Linux)
 - Editing smart playlists, browsing by folder and share links
 
 ## Build it yourself
