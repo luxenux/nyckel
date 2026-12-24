@@ -42,3 +42,19 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "shot-${{ matrix.on }}", path: "shot*.png" }
+  drawing:
+    if: contains(github.event.head_commit.message, 'drawing')
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          curl -fsSL --retry 3 -o Nyckel.dmg https://github.com/luxenux/nyckel/releases/download/v0.6.4/Nyckel.dmg; hdiutil attach -quiet -mountpoint /tmp/disk Nyckel.dmg; cp -R /tmp/disk/Nyckel.app .
+          export NYCKEL_CONFIG_DIR=$PWD/conf NYCKEL_CACHE_DIR=$PWD/cache NYCKEL_SILENT=1 NYCKEL_UPDATE_FROM=http://127.0.0.1:1; python3 trial/server.py "$PWD/conf" > server.log 2>&1 &
+          sleep 5; export NYCKEL_CONFIG_DIR=$PWD/conf NYCKEL_CACHE_DIR=$PWD/cache NYCKEL_SILENT=1 NYCKEL_UPDATE_FROM=http://127.0.0.1:1; sw_vers; system_profiler SPDisplaysDataType | head -20
+          Nyckel.app/Contents/MacOS/nyckel > app.log 2>&1 & sleep 12; screencapture -x shot-start.png
+          perl -e 'alarm 15; exec @ARGV' osascript -e 'tell application "System Events" to key code 49' || true; sleep 8; screencapture -x shot-song.png; cat server.log app.log
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: shot-drawing, path: "shot*.png" }
