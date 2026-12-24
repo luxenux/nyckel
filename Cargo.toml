@@ -1,6 +1,6 @@
 [package]
 name = "nyckel"
-version = "0.6.4"
+version = "0.6.5"
 edition = "2024"
 description = "A fluid, native music player for Navidrome, Jellyfin and other Subsonic servers"
 license = "GPL-3.0-or-later"
