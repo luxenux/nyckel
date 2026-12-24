@@ -2092,6 +2092,7 @@ dependencies = [
 name = "nyckel"
 version = "0.6.4"
 dependencies = [
+ "block2 0.6.2",
  "crossbeam-channel",
  "eframe",
  "egui",
@@ -2110,6 +2111,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "objc2-media-player",
  "raw-window-handle",
  "rodio",
  "serde_json",
@@ -2118,6 +2120,7 @@ dependencies = [
  "sys-locale",
  "unicode-script",
  "ureq",
+ "windows",
  "windows-sys 0.61.2",
  "winresource",
  "yaml-rust2",
@@ -2377,6 +2380,20 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-media-player"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85f2a98483f6e76313cb85a5a185eaa3cda86a177b13a8852d56cbd0085bf635"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
