@@ -1,5 +1,5 @@
 //! Genres, radio and settings.
-use crate::{api::Station, app::*, color::alpha, covers::Size, discord::{self, Link}, eq, motion::*, overlay::{Dialog, Thing}, store::{Level, Tone}, update::{State, VERSION}, widgets::*};
+use crate::{api::Station, app::*, color::alpha, discord::{self, Link}, eq, motion::*, overlay::{Dialog, Thing}, store::{Level, Tone}, update::{State, VERSION}, widgets::*};
 use egui::*;
 
 /// The keyboard, as shown in settings.
@@ -24,7 +24,7 @@ impl App {
         let (a0, a1) = (((sy - y0) / (tall + gap)).floor().max(0.0) as usize, (((sy + self.win.height() - y0) / (tall + gap)).ceil().max(0.0) as usize + 1).min(rows.len()));
         for (n, &(a, b, k)) in rows.iter().enumerate().take(a1).skip(a0.saturating_sub(1)) { let mut x = v.r.left(); for (i, g) in gs[a..b].iter().enumerate() {
             let w = want[a + i] * k; let e = self.m.enter(v.since, n * 2 + i); let r = Rect::from_min_size(pos2(x, y0 + n as f32 * (tall + gap) - sy + (1.0 - e) * 30.0), vec2(w, tall)); x += w + gap; let id = Id::unique(("genre", &g.name)); let page = Page::Genre(g.name.clone()); let h = hit(ui, id, r, v.live); tag(ui, id, Role::Button, &format!("{}, {}", g.name, count(g.songs as usize, "song"))); self.reveal(&Page::Genres, &h, r); let o = self.m.flag(id, h.over || h.focus, FLOW).max(0.0); let lv = level(&mut self.m, id, &h, 0.72, false); let mut p = v.p.clone(); p.multiply_opacity(e);
-            mould(&p, &th, r, 30.0, lv, 8.0); if h.focus { ring(&p, &th, r, 30.0) } let s = tall - 40.0; let c = Rect::from_center_size(pos2(r.right() - 20.0 - s * 0.5, r.center().y), Vec2::splat(s * (1.0 + 0.05 * o))); let art = self.lib.genre_art.get(&g.name).cloned(); if let Some(art) = &art && w > s + 110.0 { cast(&p, &th, c, 16.0, 0.07 * o, 5.0, e); self.cover(&p, art, Slab { rect: c, radius: 16.0, rot: 0.07 * o, tilt: Vec2::ZERO }, Size::M, e) }
+            mould(&p, &th, r, 30.0, lv, 8.0); if h.focus { ring(&p, &th, r, 30.0) } let s = tall - 40.0; let c = Rect::from_center_size(pos2(r.right() - 20.0 - s * 0.5, r.center().y), Vec2::splat(s * (1.0 + 0.05 * o))); let art = self.lib.genre_art.get(&g.name).cloned(); if let Some(art) = &art && w > s + 110.0 { cast(&p, &th, c, 16.0, 0.07 * o, 5.0, e); self.cover(&p, art, Slab { rect: c, radius: 16.0, rot: 0.07 * o, tilt: Vec2::ZERO }, self.fine(s * 1.05), e) }
             let room = w - 44.0 - if art.is_some() && w > s + 110.0 { s + 14.0 } else { 0.0 }; let t = layout(&p, &g.name, size(g.songs), 820.0, th.text, room.max(60.0), 1); p.galley(pos2(r.left() + 22.0, r.bottom() - 42.0 - t.size().y), t, th.text); text(&p, pos2(r.left() + 23.0, r.bottom() - 36.0), Align2::LEFT_TOP, &count(g.songs as usize, "song"), 14.0, 430.0, th.text2);
             if h.alt { self.open_menu(h.at.filter(|_| h.over).unwrap_or(r.center()), Thing::Genre(g.clone())) } if h.click { self.go(page, None) }
         } }

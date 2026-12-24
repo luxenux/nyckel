@@ -132,9 +132,9 @@ impl Api {
     /// Whether the server is reading through its music folder right now.
     pub fn scanning(&self) -> bool { !self.jf() && self.get("getScanStatus", "").is_ok_and(|v| v["scanStatus"]["scanning"] == true) }
     fn read(&self, r: R<ureq::http::Response<ureq::Body>>) -> R<Value> {
-        let body = r?.body_mut().with_config().limit(256 << 20).read_to_vec().map_err(friendly)?; let v: Value = serde_json::from_slice(&body).map_err(|_| "Somebody answered there, but not like a Subsonic server.".to_string())?;
-        let v = &v["subsonic-response"]; if v["status"] == "ok" { return Ok(v.clone()) }
-        Err(refusal(v))
+        let body = r?.body_mut().with_config().limit(256 << 20).read_to_vec().map_err(friendly)?; let mut v: Value = serde_json::from_slice(&body).map_err(|_| "Somebody answered there, but not like a Subsonic server.".to_string())?; drop(body);
+        let v = v.get_mut("subsonic-response").map(Value::take).unwrap_or_default(); if v["status"] == "ok" { return Ok(v) }
+        Err(refusal(&v))
     }
     fn get(&self, method: &str, args: &str) -> R<Value> { self.read(self.open(&self.url(method, args))) }
     /// For calls that can carry thousands of ids, which don't fit in an address.

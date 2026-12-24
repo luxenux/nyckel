@@ -18,8 +18,8 @@ impl App {
         if st > 0.02 { let f = 16.0f32.min(r.width() * 0.09); let f = r.expand(f * st); mould(&p, &th, f, rad + 16.0 * st, st * mix(0.7, 1.0, pulse), 16.0 * st) } let q = ui.input(|i| i.pointer.hover_pos()).filter(|_| h.over && st > 0.9).map_or(Vec2::ZERO, |q| (q - r.center()) / r.size() * 0.16); let s = Spec { k: 150.0, c: 16.0 }; let tilt = vec2(self.m.to(id.with("x"), q.x, s), self.m.to(id.with("y"), q.y, s));
         // Changing song slides the old cover away underneath the new one.
         let cid = id.with("swap"); if self.shown.as_ref() != Some(&art) { self.left = self.shown.replace(art.clone()); self.m.set(cid, 0.0) } let k = self.m.from(cid, 1.0, 1.0, SOFT).clamp(0.0, 1.0);
-        if k < 0.98 && let Some(l) = self.left.clone() { let d = r.width() * 0.35 * k; self.cover(&p, &l, Slab { rect: r.translate(vec2(-d, 0.0)).shrink(r.width() * 0.10 * k), radius: rad, rot: -0.10 * k, tilt }, if st > 0.3 { Size::L } else { Size::M }, 1.0 - k) }
-        self.cover(&p, &art, Slab { rect: r.translate(vec2(r.width() * 0.30 * (1.0 - k), 0.0)), radius: rad, rot: 0.08 * (1.0 - k), tilt }, if st > 0.05 { Size::L } else { Size::S }, k.max(0.02)); if h.click { self.stage = !self.stage; self.stage_at = self.now }
+        if k < 0.98 && let Some(l) = self.left.clone() { let d = r.width() * 0.35 * k; self.cover(&p, &l, Slab { rect: r.translate(vec2(-d, 0.0)).shrink(r.width() * 0.10 * k), radius: rad, rot: -0.10 * k, tilt }, self.fine(if st > 0.3 { self.stage_side() } else { tiny.width() }), 1.0 - k) }
+        self.cover(&p, &art, Slab { rect: r.translate(vec2(r.width() * 0.30 * (1.0 - k), 0.0)), radius: rad, rot: 0.08 * (1.0 - k), tilt }, self.fine(if st > 0.05 { self.stage_side() } else { tiny.width() }), k.max(0.02)); if h.click { self.stage = !self.stage; self.stage_at = self.now }
     }
 
     fn pill_ui(&mut self, ui: &mut Ui, r: Rect, a: f32, live: bool) {
@@ -90,7 +90,9 @@ impl App {
     }
 
     // ---- stage -------------------------------------------------------------------------------------
-    fn stage_art(&mut self) -> Rect { let w = self.win; let k = self.m.flag(Id::unique("sing"), self.sing && !self.live(), FLOW).clamp(0.0, 1.0); let s = (w.height() * 0.54).min(w.width() * 0.36).min(w.height() * 0.885 - 284.0); mix_rect(Rect::from_min_size(pos2(w.width() * 0.085, w.height() * 0.115), Vec2::splat(s)), Rect::from_min_size(pos2(w.width() * 0.085, 26.0), Vec2::splat(84.0)), k) }
+    /// How wide the cover on the stage is when it isn't making way for the lyrics.
+    fn stage_side(&self) -> f32 { let w = self.win; (w.height() * 0.54).min(w.width() * 0.36).min(w.height() * 0.885 - 284.0) }
+    fn stage_art(&mut self) -> Rect { let w = self.win; let k = self.m.flag(Id::unique("sing"), self.sing && !self.live(), FLOW).clamp(0.0, 1.0); let s = self.stage_side(); mix_rect(Rect::from_min_size(pos2(w.width() * 0.085, w.height() * 0.115), Vec2::splat(s)), Rect::from_min_size(pos2(w.width() * 0.085, 26.0), Vec2::splat(84.0)), k) }
     /// `sheet` is the rising panel; nothing on the stage may show outside it on the way up.
     fn stage_ui(&mut self, ui: &mut Ui, a: f32, st: f32, sheet: Rect) {
         let Some(song) = self.song() else { return }; let radio = !song.live.is_empty(); let live = self.stage && st > 0.8 && !self.covered(); let p = self.layer(ui, a).with_clip_rect(sheet.intersect(self.win)); let th = self.th; let w = self.win; let art = self.stage_art(); let sing = self.m.peek(Id::unique("sing")).unwrap_or(0.0).clamp(0.0, 1.0); let up = (1.0 - a) * 30.0; let sw = self.m.peek(Id::unique("art").with("swap")).unwrap_or(1.0).clamp(0.0, 1.0);

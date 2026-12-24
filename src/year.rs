@@ -1,5 +1,5 @@
 //! A year of listening, told one screen at a time, with a picture to keep at the end.
-use crate::{api::{Api, Song}, app::*, audio::Cmd, color::{Palette, Theme, lerp}, covers::{self, Size}, diary::{self, History, Moment, Top, Year}, gl::{self, Field, Off}, motion::*, overlay::Dialog, script, store, welcome::{COMMA, DIGIT, Letters, SINK}, widgets::*};
+use crate::{api::{Api, Song}, app::*, audio::Cmd, color::{Palette, Theme, lerp}, covers, diary::{self, History, Moment, Top, Year}, gl::{self, Field, Off}, motion::*, overlay::Dialog, script, store, welcome::{COMMA, DIGIT, Letters, SINK}, widgets::*};
 use crossbeam_channel::bounded;
 use egui::*;
 use std::{collections::HashSet, sync::Arc, time::{Duration, SystemTime, UNIX_EPOCH}};
@@ -210,7 +210,7 @@ impl App {
     /// The cover a card is about, on a raised plate that leans toward the pointer. Returns whether it was clicked.
     fn mounted(&mut self, ui: &Ui, s: &Scene, key: &str, t: &Top, r: Rect, opens: &str) -> bool {
         let (p, up) = self.rising(s, 0.12, 0); let r = r.translate(vec2(0.0, up)); let id = Id::unique(("year-cover", key)); let h = hit(ui, id, r, s.live && !opens.is_empty()); tag(ui, id, Role::Button, opens); let over = s.live && ui.input(|i| i.pointer.hover_pos()).is_some_and(|q| r.contains(q));
-        let tilt = self.tilt(ui, id, r, over); mould(&p, &s.th, r.expand(14.0), 36.0, 1.0, 13.0); let art = self.art(&t.song); self.cover(&p, &art, Slab { rect: r, radius: 22.0, rot: 0.0, tilt }, Size::L, 1.0); if h.focus { ring(&p, &s.th, r.expand(14.0), 36.0) } h.click
+        let tilt = self.tilt(ui, id, r, over); mould(&p, &s.th, r.expand(14.0), 36.0, 1.0, 13.0); let art = self.art(&t.song); self.cover(&p, &art, Slab { rect: r, radius: 22.0, rot: 0.0, tilt }, self.fine(r.width()), 1.0); if h.focus { ring(&p, &s.th, r.expand(14.0), 36.0) } h.click
     }
     /// A large answer with what it means below it.
     fn fact(&mut self, s: &Scene, i: usize, at: Pos2, big: &str, small: &str, wide: f32) {
@@ -262,7 +262,7 @@ impl App {
         let x = r.right() + 14.0 + 54.0; let tall = ((s.y(0.80) - s.y(0.19)) / 4.0).min(132.0);
         for (i, t) in y.songs.iter().enumerate().skip(1).take(4) {
             let (p, up) = self.rising(s, 0.15, i * 3); let b = Rect::from_min_max(pos2(x, s.y(0.19) + (i - 1) as f32 * tall + up), pos2(s.x1, s.y(0.19) + i as f32 * tall + up - 8.0)); let id = Id::unique(("year-song", i)); let h = hit(ui, id, b, s.live); let now = on(self, &t.song.id); tag_on(ui, id, Role::Button, &format!("Play {} by {}", t.name, t.song.artist), now); let lv = level(&mut self.m, id, &h, 0.0, now); mould(&p, &s.th, b, 26.0, lv, 6.0); if h.focus { ring(&p, &s.th, b, 26.0) }
-            let c = Rect::from_center_size(pos2(b.left() + 62.0 + tall * 0.33, b.center().y), Vec2::splat(tall * 0.66)); text(&p, pos2(b.left() + 32.0, b.center().y), Align2::CENTER_CENTER, &(i + 1).to_string(), 26.0, 820.0, s.th.mark); let art = self.art(&t.song); cast(&p, &s.th, c, 12.0, 0.0, 4.0, p.opacity()); self.cover(&p, &art, Slab::new(c, 12.0), Size::M, 1.0);
+            let c = Rect::from_center_size(pos2(b.left() + 62.0 + tall * 0.33, b.center().y), Vec2::splat(tall * 0.66)); text(&p, pos2(b.left() + 32.0, b.center().y), Align2::CENTER_CENTER, &(i + 1).to_string(), 26.0, 820.0, s.th.mark); let art = self.art(&t.song); cast(&p, &s.th, c, 12.0, 0.0, 4.0, p.opacity()); self.cover(&p, &art, Slab::new(c, 12.0), self.fine(c.width()), 1.0);
             let n = text(&p, pos2(b.right() - 24.0, b.center().y), Align2::RIGHT_CENTER, &count(t.plays as usize, "play"), 16.0, 480.0, s.th.text2); let most = n.left() - c.right() - 38.0; text_in(&p, pos2(c.right() + 20.0, b.center().y - 12.0), Align2::LEFT_CENTER, &t.name, 21.0, 640.0, if now { s.th.mark } else { s.th.text }, most); text_in(&p, pos2(c.right() + 20.0, b.center().y + 14.0), Align2::LEFT_CENTER, &t.song.artist, 15.5, 440.0, s.th.text2, most);
             if h.click { self.pick(&all, i) }
         }
@@ -273,7 +273,7 @@ impl App {
         let low = self.carve(ui, s, "album", &t.name, pos2(x, s.y(0.19)), s.y(0.115), wide, s.y(0.27)); let (p, up) = self.rising(s, 0.3, 0); let a = self.link(ui, &p, pos2(x, low + 12.0 + up), &t.song.artist, 21.0, &t.song.artist_id, s.live, wide); if self.look.is_none() { return } let low = text(&p, pos2(x, a.bottom() + 6.0), Align2::LEFT_TOP, &of, 18.0, 460.0, s.th.text2).bottom() - up;
         let opens = if t.id.is_empty() { String::new() } else { format!("Open {}", t.name) }; if self.mounted(ui, s, "album", t, r, &opens) { return self.go(Page::Album(t.id.clone()), None) }
         let gap = 22.0; let one = ((wide - gap * 3.0) / 4.0).min(s.y(0.17)); let top = (r.bottom() - one - 34.0).max(low + 20.0); for (i, t) in rest.into_iter().enumerate() {
-            let (p, up) = self.rising(s, 0.4, i * 3); let c = Rect::from_min_size(pos2(x + i as f32 * (one + gap), top + up), Vec2::splat(one)); let id = Id::unique(("year-album", i)); let h = hit(ui, id, c, s.live && !t.id.is_empty()); tag(ui, id, Role::Button, &format!("Open {}", t.name)); let o = self.m.flag(id, h.over, SNAP); let c = c.translate(vec2(0.0, -4.0 * o)); cast(&p, &s.th, c, 14.0, 0.0, 6.0 + 3.0 * o, p.opacity()); let art = self.art(&t.song); self.cover(&p, &art, Slab::new(c, 14.0), Size::M, 1.0); if h.focus { ring(&p, &s.th, c, 14.0) }
+            let (p, up) = self.rising(s, 0.4, i * 3); let c = Rect::from_min_size(pos2(x + i as f32 * (one + gap), top + up), Vec2::splat(one)); let id = Id::unique(("year-album", i)); let h = hit(ui, id, c, s.live && !t.id.is_empty()); tag(ui, id, Role::Button, &format!("Open {}", t.name)); let o = self.m.flag(id, h.over, SNAP); let c = c.translate(vec2(0.0, -4.0 * o)); cast(&p, &s.th, c, 14.0, 0.0, 6.0 + 3.0 * o, p.opacity()); let art = self.art(&t.song); self.cover(&p, &art, Slab::new(c, 14.0), self.fine(c.width()), 1.0); if h.focus { ring(&p, &s.th, c, 14.0) }
             text_in(&p, pos2(c.left() + 2.0, top + one + 10.0 + up), Align2::LEFT_TOP, &format!("{}  {}", i + 2, t.name), 14.5, 560.0, s.th.text, one); if h.click { return self.go(Page::Album(t.id.clone()), None) }
         }
     }
@@ -297,7 +297,7 @@ impl App {
     }
     fn year_poster(&mut self, ui: &Ui, s: &Scene, y: &Arc<Year>) {
         let tall = (s.h - 60.0 - s.y(0.105)).min(s.wide() * 0.62); let (p, up) = self.rising(s, 0.0, 0); let r = Rect::from_min_size(pos2(s.x0, s.y(0.105) + up), vec2(tall * 0.8, tall)); mould(&p, &s.th, r, 34.0, 1.0, 13.0);
-        let ids: Vec<String> = y.albums.iter().take(5).map(|a| self.art(&a.song)).collect(); let art: Vec<Option<TextureId>> = ids.iter().enumerate().map(|(i, id)| self.covers.get(id, if i == 0 { Size::L } else { Size::M }).map(|t| t.0)).collect(); poster(&p, &s.th, r, y, &art, s.lamp);
+        let ids: Vec<String> = y.albums.iter().take(5).map(|a| self.art(&a.song)).collect(); let art: Vec<Option<TextureId>> = ids.iter().enumerate().map(|(i, id)| { let s = self.fine(r.width() / 540.0 * if i == 0 { 228.0 } else { 108.0 }); self.covers.get(id, s).map(|t| t.0) }).collect(); poster(&p, &s.th, r, y, &art, s.lamp);
         let x = r.right() + 60.0; let wide = s.x1 - x; let head = format!("That was your {}", y.year); let (p, up) = self.rising(s, 0.2, 0); let size = fit(&p, &head, 54.0, wide, s.y(0.3), 3); let g = layout(&p, &head, size, 860.0, s.th.text, wide * 1.02, 3); let mut low = s.y(0.20) + up; let hr = Rect::from_min_size(pos2(x, low), g.size()); p.galley(hr.min, g, s.th.text);
         if s.gone == 0.0 { say(ui, Id::unique("year-lead"), hr, Role::Heading, &head); let names = |v: &[Top]| v.iter().take(5).map(|t| t.name.clone()).collect::<Vec<_>>().join("; "); announce(ui, Id::unique("year-told"), r, &format!("{} minutes of music. Top artists: {}. Top songs: {}.", figure(minutes(y)), names(&y.artists), names(&y.songs)), false) } low = hr.bottom() + 34.0;
         let (saving, listed) = self.look.as_ref().map_or((false, false), |l| (l.saving, l.listed)); let (p, up) = self.rising(s, 0.3, 0); let (h, b) = big_pill(ui, &p, &mut self.m, &s.th, Id::unique("year-save"), pos2(x, low + up), ic::IMAGE, if saving { "Saving" } else { "Save as a picture" }, 60.0, true, s.live && !saving);

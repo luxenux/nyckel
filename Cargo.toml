@@ -34,7 +34,7 @@ crossbeam-channel = "0.5"
 yaml-rust2 = { version = "0.13", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
-# What the clock on the wall says. Everything here already uses it.
+# What the clock on the wall says, and giving memory back. Everything here already uses it.
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
