@@ -2090,7 +2090,7 @@ dependencies = [
 
 [[package]]
 name = "nyckel"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "crossbeam-channel",
  "eframe",

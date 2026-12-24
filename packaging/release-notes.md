@@ -2,9 +2,9 @@ Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers.
 
 ## What's new
 
-- Search keeps up with you now. When your server needs a moment, the words you typed along the way no longer hold up the one you're really after.
-- Your server gets fewer half-typed searches while it's busy, so it has some room to breathe :)
-- Smart DJ looks for the next songs quietly in the background, without making anything else wait.
+- Nyckel uses far less memory now! Scrolling fast through a big library used to pile up hundreds of megabytes of covers. They're kept in check now, and everything looks just as sharp as before.
+- On Linux, the memory Nyckel is done with goes back to your system, instead of staying with Nyckel until you close it.
+- Covers no longer fade in a second time when a sharper version arrives. A small thing, but once you see it, you see it :)
 
 ## Installation
 
@@ -24,4 +24,4 @@ If you have 0.2.0 or 0.2.1, download this version from the list below. Starting 
 
 On ARM computers with Linux, take the file with `aarch64` or `arm64` in its name.
 
-The installers aren't signed, so Windows and macOS warn you the first time. [The README](https://github.com/luxenux/nyckel#the-first-time-you-open-it) shows how to get past that, and how to [check your download](https://github.com/luxenux/nyckel#check-your-download) first.
+The installers aren't signed, so Windows and macOS warn you the first time. [The README](https://github.com/luxenux/nyckel#little-note-for-the-first-time-you-open-it) shows how to get past that, and how to [check your download](https://github.com/luxenux/nyckel#check-your-download) first.
