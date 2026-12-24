@@ -2,9 +2,9 @@ Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers.
 
 ## What's new
 
-- Nyckel uses far less memory now! Scrolling fast through a big library used to pile up hundreds of megabytes of covers. They're kept in check now, and everything looks just as sharp as before.
-- On Linux, the memory Nyckel is done with goes back to your system, instead of staying with Nyckel until you close it.
-- Covers no longer fade in a second time when a sharper version arrives. A small thing, but once you see it, you see it :)
+- Updates on a Mac tidy up after themselves now. The old copy could hang around in your Applications folder for a moment, hidden away. Now it leaves right away, and if it ever gets stuck, I clear it out the next time you open Nyckel.
+- macOS also hears about the new version right away, so you can open Nyckel by name straight after an update :)
+- On Windows or Linux? Nothing changes for you this time.
 
 ## Installation
 
