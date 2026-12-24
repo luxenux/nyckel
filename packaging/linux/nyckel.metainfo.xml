@@ -31,6 +31,7 @@
   <requires><display_length compare="ge">980</display_length></requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.3" date="2026-12-24"><description><p>Uses far less memory, most of all while you scroll through a large library, and looks the same as before.</p></description></release>
     <release version="0.6.2" date="2026-12-23"><description><p>Answers the search you finished typing right away, even when your server is slow, and lets Smart DJ look for songs without making anything else wait.</p></description></release>
     <release version="0.6.1" date="2026-12-23"><description><p>Keeps lyrics in time with the singer, carries on with songs that fit when your queue runs out, plays albums to the end even when some songs still have to be downloaded, and puts shuffle and repeat in the player bar.</p></description></release>
     <release version="0.6.0" date="2026-12-23"><description><p>Keeps playing when you close the window on every Linux desktop, downloads whole albums to your library with Octo-Fiesta, waits for songs your server can't open yet, reaches every Discord that is open, sets Japanese, Chinese, Korean and other scripts in one matching font, and closes the holes a security check found.</p></description></release>
