@@ -2,10 +2,10 @@
 name: Trial
 on: { push: { branches: [claude/eager-wright-9yc4gc] } }
 permissions: { contents: read }
-concurrency: { group: trial, cancel-in-progress: true }
 env: { CARGO_INCREMENTAL: 0 }
 jobs:
   windows:
+    if: contains(github.event.head_commit.message, 'Windows')
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -28,6 +28,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: shot-Windows, path: "shot*.png" }
   mac:
+    if: contains(github.event.head_commit.message, 'Mac')
     strategy: { fail-fast: false, matrix: { on: [macos-15-intel, macos-26] } }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 30

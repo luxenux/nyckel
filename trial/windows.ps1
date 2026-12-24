@@ -9,6 +9,7 @@ $M = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Wi
 $Props = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime]
 $Ref = [Windows.Storage.Streams.IRandomAccessStreamReference, Windows.Storage.Streams, ContentType = WindowsRuntime]
 $St = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime]
+$read = [System.IO.WindowsRuntimeStreamExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsStreamForRead' -and $_.GetParameters().Count -eq 1 } | Select-Object -First 1
 $env:NYCKEL_CONFIG_DIR = "$PWD\conf"; $env:NYCKEL_CACHE_DIR = "$PWD\cache"; $env:NYCKEL_SILENT = '1'; $env:GALLIUM_DRIVER = 'llvmpipe'
 $server = Start-Process python -ArgumentList 'trial\server.py', "$PWD\conf" -PassThru -NoNewWindow -RedirectStandardOutput server.log -RedirectStandardError server.err
 foreach ($i in 1..30) { if (Select-String -Quiet ready server.log -ErrorAction SilentlyContinue) { break }; Start-Sleep 1 }
@@ -21,7 +22,10 @@ $all = Await ($M::RequestAsync()) $M; "sessions: $(@($all.GetSessions() | ForEac
 $s = @($all.GetSessions())[0]; if (!$s) { Shot nothing; Get-Content app.err; throw 'Windows shows nothing' }
 function Look($when) {
   $p = Await ($s.TryGetMediaPropertiesAsync()) $Props; $b = $s.GetPlaybackInfo(); $c = $b.Controls; $t = $s.GetTimelineProperties(); $r = @{ title = $p.Title; status = "$($b.PlaybackStatus)"; next = $c.IsNextEnabled; prev = $c.IsPreviousEnabled; at = $t.Position.TotalSeconds; end = $t.EndTime.TotalSeconds; shuffle = $b.IsShuffleActive; repeat = "$($b.AutoRepeatMode)"; cover = '' }
-  if ($p.Thumbnail) { $o = Await ($Ref.GetMethod('OpenReadAsync').Invoke($p.Thumbnail, $null)) $St; $i = New-Object System.Drawing.Bitmap ([System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($o)); $x = $i.GetPixel(150, 150); $r.cover = "$($i.Width)x$($i.Height) $(if ($x.R -gt 150) { 'red' } elseif ($x.B -gt 150) { 'blue' } else { "$x" })" }
+  if ($p.Thumbnail) { try {
+    $o = Await ($Ref.GetMethod('OpenReadAsync').Invoke($p.Thumbnail, $null)) $St; $i = New-Object System.Drawing.Bitmap ([System.IO.Stream]$read.Invoke($null, @($o))); $x = $i.GetPixel($i.Width / 2, $i.Height / 2)
+    $r.cover = "$($i.Width)x$($i.Height) $(if ($x.R -gt 150) { 'red' } elseif ($x.B -gt 150) { 'blue' } else { "$x" })"
+  } catch { $r.cover = "unreadable: $_" } }
   Write-Host "$when`: '$($p.Title)' by '$($p.Artist)' on '$($p.AlbumTitle)' no. $($p.TrackNumber), $($r.status), $([math]::Round($r.at, 1)) of $($r.end) s, cover '$($r.cover)', next $($r.next), previous $($r.prev), shuffle $($r.shuffle), repeat $($r.repeat)"; $r
 }
 function Press($op) { [void](Await $op ([bool])); Start-Sleep 3 }
