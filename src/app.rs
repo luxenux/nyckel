@@ -1,5 +1,5 @@
 //! Application state: library, navigation, queue, and the per-frame loop that ties them together.
-use crate::{api::*, audio::{self, Audio, Cmd, Shared, Spectrum}, choose::sung, color::{Lab, Palette, Theme, alpha}, covers::{Covers, Size}, diary::{self, Listen, Moment, Year}, discord::{self, Discord, Playing}, dj::Dj, gl::{self, Field}, lyrics::Lyrics, media::{Ask, Media, Now}, find::{Hunt, Search}, motion::*, overlay::{Menu, Sheet}, script, seat::Shape, store::{self, Config, Session, Tone}, tray::Tray, update::{State, Updater, VERSION, newer}, welcome::Step, widgets::*, year::Look};
+use crate::{api::*, audio::{self, Audio, Cmd, Shared, Spectrum}, choose::sung, color::{Lab, Palette, Theme, alpha}, covers::{Covers, Size}, diary::{self, Listen, Moment, Year}, discord::{self, Discord, Playing}, dj::Dj, gl::{self, Field}, lyrics::Lyrics, media::{Ask, Media, Now}, find::{Hunt, Search}, motion::*, overlay::{Menu, Sheet}, script, seat::Shape, store::{self, Config, Session, Tone}, thrift::Letters, tray::Tray, update::{State, Updater, VERSION, newer}, welcome::Step, widgets::*, year::Look};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use egui::*;
 use std::{collections::{HashMap, HashSet}, sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}}, thread, time::{Duration, Instant}};
@@ -141,7 +141,7 @@ pub struct App {
     /// The window is closed to the tray, and the next close is meant for good.
     away: bool, quitting: bool,
     /// Whether the window has to close for real to be gone, and to open anew to come to the front. `again` is for the second.
-    parts: bool, again: bool, pub shape: Shape, windows: u32, base: f64,
+    parts: bool, again: bool, pub shape: Shape, windows: u32, base: f64, letters: Letters,
     pub stage: bool, pub stage_at: f64, pub queue_open: bool, pub queue_y: Scroll, pub drag: Option<(u64, f32)>, pub moving: Option<(String, f32, usize)>, pub search: Search, pub menu: Option<Menu>, pub sheet: Option<Sheet>, pub toast: Option<(String, f64)>,
     pub flow: f32, pub mouse: [f32; 4], pub float: Option<(String, f64)>, pub pending: Option<(Page, bool)>, pub pill: Rect, pub shown: Option<String>, pub left: Option<String>, pub muted: f32, silent: bool,
     /// Looks after updates, what it said last, and what is being shown about it since when and until when.
@@ -160,7 +160,7 @@ impl App {
         let ctx = cc.egui_ctx.clone(); ctx.set_fonts(fonts()); ctx.add_font_provider(script::Fonts::new()); ctx.options_mut(|o| o.zoom_with_keyboard = true);
         let cfg = Config::load(); let silent = std::env::var_os("NYCKEL_SILENT").is_some(); let pal = Palette::default(); let server = cfg.server().cloned(); let signed_in = server.is_some();
         let kbps = Arc::new(AtomicU32::new(cfg.kbps)); let api = Api::new(server.unwrap_or_default(), cfg.device.clone(), kbps.clone()); let sh = Shared::new(); let mut m = Motion::default(); m.reduce = cfg.reduce; let t = Instant::now(); let (ask, asks) = unbounded(); let parts = !hides(cc);
-        let mut a = App { net: Net::new(api.clone(), ctx.clone()), covers: Covers::new(api.clone(), ctx.clone()), audio: Audio::start(api.clone(), ctx.clone(), silent, sh.clone()), media: Media::start(ctx.clone(), sh.clone(), ask.clone()), discord: Discord::new(ctx.clone()), tray: Tray::start(ctx.clone(), ask, cfg.tray), asks, away: false, quitting: false, parts, again: false, shape: Shape { size: [1440.0, 900.0], max: false, full: false }, windows: 1, base: 0.0, sh, kbps, th: Theme::new(&pal, 1.0), pal, m, now: 0.0, dt: 0.0, win: Rect::ZERO, signed_in, welcome: !signed_in, login: Login { first: !signed_in, ..Default::default() }, lib: Lib::default(), stack: vec![Page::Home], since: 0.0, prev: None, scrolls: HashMap::new(), flying: None, hero: None, sort: 0, loved_only: false, wall: Arc::default(), wall_key: (9, false, 0, 0), reel: Spring::at(0.0), reel_to: 0.0, reel_drag: None, reel_seen: 0, reel_at: 0.0, mood: u32::from_str_radix(&random_hex(3), 16).unwrap_or(0), hello: None, queue: vec![], dj: Dj::default(), qi: 0, uid: 0, playing: false, shuffle: false, repeat: Repeat::Off, nexted: None, told: None, scrub: None, cued: None, sleep: None, on_air: None, peaks: HashMap::new(), lyrics: None, sing: false, sing_y: Scroll::default(), sing_free: None, sing_was: 0.0, beat_t: 0.0, beat_n: 0, left_secs: (0, 0, 0.0, 0), got: HashSet::new(), coming: HashSet::new(), batch: Batch::default(), spec: Spectrum::default(), look: None, season: None, years: vec![], dated: t, listen: None, poster: None, heard: None, beat: t, saved: t, dirty: false, title: String::new(), stage: false, stage_at: 0.0, queue_open: false, queue_y: Scroll::default(), drag: None, moving: None, search: Search::default(), menu: None, sheet: None, toast: None, flow: 0.0, mouse: [0.5, 0.5, 0.0, 0.0], float: None, pending: None, pill: Rect::NOTHING, shown: None, left: None, muted: 0.6, silent, up: Updater::start(ctx.clone(), cfg.fresh), up_was: State::Idle, notice: None, cfg, ctx,
+        let mut a = App { net: Net::new(api.clone(), ctx.clone()), covers: Covers::new(api.clone(), ctx.clone()), audio: Audio::start(api.clone(), ctx.clone(), silent, sh.clone()), media: Media::start(ctx.clone(), sh.clone(), ask.clone()), discord: Discord::new(ctx.clone()), tray: Tray::start(ctx.clone(), ask, cfg.tray), asks, away: false, quitting: false, parts, again: false, shape: Shape { size: [1440.0, 900.0], max: false, full: false }, windows: 1, base: 0.0, letters: Letters::new(), sh, kbps, th: Theme::new(&pal, 1.0), pal, m, now: 0.0, dt: 0.0, win: Rect::ZERO, signed_in, welcome: !signed_in, login: Login { first: !signed_in, ..Default::default() }, lib: Lib::default(), stack: vec![Page::Home], since: 0.0, prev: None, scrolls: HashMap::new(), flying: None, hero: None, sort: 0, loved_only: false, wall: Arc::default(), wall_key: (9, false, 0, 0), reel: Spring::at(0.0), reel_to: 0.0, reel_drag: None, reel_seen: 0, reel_at: 0.0, mood: u32::from_str_radix(&random_hex(3), 16).unwrap_or(0), hello: None, queue: vec![], dj: Dj::default(), qi: 0, uid: 0, playing: false, shuffle: false, repeat: Repeat::Off, nexted: None, told: None, scrub: None, cued: None, sleep: None, on_air: None, peaks: HashMap::new(), lyrics: None, sing: false, sing_y: Scroll::default(), sing_free: None, sing_was: 0.0, beat_t: 0.0, beat_n: 0, left_secs: (0, 0, 0.0, 0), got: HashSet::new(), coming: HashSet::new(), batch: Batch::default(), spec: Spectrum::default(), look: None, season: None, years: vec![], dated: t, listen: None, poster: None, heard: None, beat: t, saved: t, dirty: false, title: String::new(), stage: false, stage_at: 0.0, queue_open: false, queue_y: Scroll::default(), drag: None, moving: None, search: Search::default(), menu: None, sheet: None, toast: None, flow: 0.0, mouse: [0.5, 0.5, 0.0, 0.0], float: None, pending: None, pill: Rect::NOTHING, shown: None, left: None, muted: 0.6, silent, up: Updater::start(ctx.clone(), cfg.fresh), up_was: State::Idle, notice: None, cfg, ctx,
             #[cfg(feature = "capture")] cap: crate::capture::Capture::from_env() };
         if crate::launch::keep(a.cfg.listed) { a.note("I've moved in next to your other apps :)") } if signed_in { a.connect(api) }
         if a.cfg.seen != VERSION { if a.up.is_some() && newer(VERSION, if a.cfg.seen.is_empty() { "0.0.0" } else { &a.cfg.seen }) { a.tell(State::Updated) } a.cfg.seen = VERSION.into(); a.cfg.save() } a
@@ -504,7 +504,7 @@ impl App {
             let s = &q.song; let art = self.art(s); let air = self.on_air.as_ref().filter(|a| a.0 == s.id && !a.1.is_empty()); n.uid = q.uid; n.secs = if s.live.is_empty() { s.secs } else { 0.0 }; n.track = s.track; n.next = *clip || self.next_index(true).is_some(); n.prev = true; n.album = s.album.clone(); if *clip { n.playing = true; n.secs = 0.0 }
             if !art.is_empty() {
                 let key = self.net.api.server.key();
-                n.art = [Size::M, Size::L, Size::S].into_iter().map(|s| store::cover_path(&key, &art, s as u32)).find(|f| f.exists());
+                n.art = [Size::M, Size::L, Size::S].into_iter().map(|s| store::cover_path(&key, &art, s.px())).find(|f| f.exists());
             }
             // Stations send "Artist - Title" as one string.
             (n.title, n.artist) = match air { Some((_, t)) => { n.album = s.title.clone(); t.split_once(" - ").map_or_else(|| (t.clone(), s.title.clone()), |(a, t)| (t.trim().to_owned(), a.trim().to_owned())) } None => (s.title.clone(), s.artist.clone()) };
@@ -537,6 +537,8 @@ impl App {
     pub fn reveal(&mut self, page: &Page, h: &Hit, r: Rect) { if !h.gained || h.over { return } let (top, low) = (100.0, self.win.bottom() - 150.0); if let Some(s) = self.scrolls.get_mut(page) { let by = if r.top() < top { r.top() - top } else if r.bottom() > low { (r.bottom() - low).min(r.top() - top) } else { return }; s.to = (s.y.x + by).clamp(0.0, s.max) } }
     /// Whether something modal is open, so what is underneath takes no input.
     pub fn covered(&self) -> bool { self.search.open || self.menu.is_some() || self.sheet.is_some() }
+    /// The size a cover needs to be sharp at this width.
+    pub fn fine(&self, wide: f32) -> Size { Size::fit(wide * self.ctx.pixels_per_point()) }
     pub fn cover(&mut self, p: &Painter, id: &str, slab: Slab, want: Size, a: f32) {
         if id.is_empty() { let mut q = p.clone(); q.multiply_opacity(a); let th = self.th; mould(&q, &th, slab.rect, slab.radius, -0.9, (slab.rect.width() * 0.04).clamp(2.0, 9.0)); icon(&q, slab.rect.center(), if self.live() { ic::RADIO } else { ic::MUSIC_NOTE }, slab.rect.width() * 0.34, th.text3); return }
         let t = self.covers.get(id, want); let age = t.map_or(0.0, |t| (t.1 / 0.35).min(1.0)); if t.is_some() && age < 1.0 { self.m.moving = true }
@@ -597,7 +599,7 @@ fn leaf_through(ui: &Ui, r: Rect, s: &mut Scroll, now: f64) {
 impl eframe::App for App {
     fn clear_color(&self, _: &Visuals) -> [f32; 4] { [0.05, 0.05, 0.06, 1.0] }
     fn persist_egui_memory(&self) -> bool { false }
-    fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) { if let Some(t) = &mut raw.time { *t += self.base } #[cfg(feature = "capture")] self.feed(raw) }
+    fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) { if let Some(t) = &mut raw.time { *t += self.base } raw.max_texture_side = Some(self.letters.side(raw.max_texture_side, self.ctx.pixels_per_point(), self.now)); #[cfg(feature = "capture")] self.feed(raw) }
 
     /// Runs before every frame, and keeps running while the window is hidden, so the queue moves on and
     /// media keys work with the window minimised or closed to the tray.
@@ -637,6 +639,7 @@ impl eframe::App for App {
         // Last, because it borrows the surface everything else is drawn from.
         if let Some((year, o)) = self.poster.take() { let p = ui.painter().with_clip_rect(self.win); self.develop(&p, year, *o) }
 
+        self.letters.full = ui.ctx().fonts(|f| f.font_atlas_fill_ratio());
         #[cfg(feature = "capture")] { let p = ui.painter().with_clip_rect(self.win); self.cap.finish(&p); ui.ctx().request_repaint(); }
         // Draw continuously only while something moves. Ambient drift runs at 30 fps, and an idle,
         // paused or unfocused window doesn't draw at all (bar a slow tick for the clock).

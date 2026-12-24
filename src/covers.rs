@@ -12,14 +12,29 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Size { S = 96, M = 420, L = 1000 }
+/// How wide a cover is on the graphics card, in pixels.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Size(u16);
+impl Size {
+    /// The sizes the server is asked for, and the disk keeps.
+    pub const S: Size = Size(96);
+    pub const M: Size = Size(420);
+    pub const L: Size = Size(1000);
+    /// What a cover can be cut down to from those. They lie close together, so one is never much larger than
+    /// it is drawn. That takes a fraction of the memory, and looks as sharp.
+    const STEPS: [Size; 12] = [Size::S, Size(128), Size(160), Size(192), Size(224), Size(256), Size(320), Size::M, Size(520), Size(640), Size(800), Size::L];
+    /// The smallest that stays sharp when drawn `px` wide. The middle size gets stretched a little,
+    /// because anything above it has to come from the large picture.
+    pub fn fit(px: f32) -> Size { Size::STEPS.into_iter().find(|s| px <= if *s == Size::M { 460.0 } else { s.0 as f32 }).unwrap_or(Size::L) }
+    pub fn px(self) -> u32 { self.0 as u32 }
+    /// The size to ask for so this one can be cut from it.
+    fn source(self) -> Size { [Size::S, Size::M].into_iter().find(|s| *s >= self).unwrap_or(Size::L) }
+}
 type Key = (String, Size);
-struct Tex { tex: TextureHandle, used: u64, bytes: usize, born: f64 }
+struct Tex { tex: TextureHandle, size: Size, used: u64, bytes: usize, born: f64 }
 struct Done { key: Key, img: Option<ColorImage>, pal: Option<Palette> }
 
-pub struct Covers { ctx: Context, map: HashMap<Key, Tex>, asked: HashSet<Key>, retry_at: HashMap<Key, f64>, pals: HashMap<String, Palette>, jobs: Arc<Mutex<Vec<Key>>>, bell: Sender<()>, rx: Receiver<Done>, frame: u64, now: f64, pub busy: usize }
-const BUDGET: usize = 72 << 20;
+pub struct Covers { ctx: Context, map: HashMap<String, Vec<Tex>>, room: usize, asked: HashSet<Key>, retry_at: HashMap<Key, f64>, pals: HashMap<String, Palette>, jobs: Arc<Mutex<Vec<Key>>>, bell: Sender<()>, rx: Receiver<Done>, frame: u64, now: f64, pub busy: usize }
 const DISK_BUDGET: u64 = 128 << 20;
 const MAX_CACHED_COVER: usize = 2 << 20;
 
@@ -36,12 +51,13 @@ impl Covers {
                 ctx.request_repaint();
             }).expect("spawn cover thread");
         }
-        Covers { ctx, map: HashMap::new(), asked: HashSet::new(), retry_at: HashMap::new(), pals: HashMap::new(), jobs, bell, rx, frame: 0, now: 0.0, busy: 0 }
+        Covers { ctx, map: HashMap::new(), room: 0, asked: HashSet::new(), retry_at: HashMap::new(), pals: HashMap::new(), jobs, bell, rx, frame: 0, now: 0.0, busy: 0 }
     }
     /// Forgets what is on the graphics card, which goes with the window. The colours stay.
     pub fn let_go(&mut self) { self.map.clear() }
     pub fn begin(&mut self, now: f64) {
-        self.frame += 1; self.now = now;
+        self.frame += 1; self.now = now; let mut came = false;
+        self.room = self.ctx.input(|i| room(i.viewport_rect().size() * i.pixels_per_point()));
         for d in self.rx.try_iter().take(6) {
             self.busy = self.busy.saturating_sub(1);
             self.asked.remove(&d.key);
@@ -50,38 +66,49 @@ impl Covers {
                 let bytes = i.width() * i.height() * 4 * 4 / 3;
                 let opt = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
                 let tex = self.ctx.load_texture("cover", i, opt);
-                self.map.insert(d.key, Tex { tex, used: self.frame, bytes, born: now });
+                let (id, size) = d.key; let all = self.map.entry(id).or_default(); all.retain(|t| t.size != size);
+                // A sharper copy takes the place of what is already there, without fading in again.
+                let born = all.iter().map(|t| t.born).fold(now, f64::min);
+                all.push(Tex { tex, size, used: self.frame, bytes, born }); came = true;
             } else {
-                self.retry_at.insert(d.key, now + 60.0);
+                self.retry_at.insert((d.key.0, d.key.1.source()), now + 60.0);
             }
         }
         // Worker repaint requests can merge into one frame even when more than six covers are ready.
         if !self.rx.is_empty() { self.ctx.request_repaint() }
-        if self.frame % 120 == 0 {
-            self.retry_at.retain(|_, at| *at > now);
-            let mut total: usize = self.map.values().map(|t| t.bytes).sum();
-            if total > BUDGET {
-                let mut old: Vec<_> = self.map.iter().filter(|(_, t)| self.frame - t.used > 90).map(|(k, t)| (t.used, t.bytes, k.clone())).collect(); old.sort_by_key(|o| o.0);
-                for (_, b, k) in old { if total <= BUDGET * 3 / 4 { break } self.map.remove(&k); total -= b }
-            }
-        }
+        if self.frame % 120 == 0 { self.retry_at.retain(|_, at| *at > now) }
+        // Scrolling fast through a large library brings in hundreds of covers a second, so this can't wait.
+        if came || self.frame % 120 == 0 { self.make_room() }
+    }
+    /// Lets go of the covers that have been out of sight the longest, until the rest fit.
+    fn make_room(&mut self) {
+        let all: Vec<_> = self.map.iter().flat_map(|(id, all)| all.iter().map(move |t| (t.used, t.bytes, id, t.size))).collect(); let total: usize = all.iter().map(|t| t.1).sum(); if total <= self.room { return }
+        let gone: HashSet<Key> = spare(all.into_iter().map(|(used, bytes, id, size)| (used, bytes, (id.clone(), size))).collect(), self.frame, total - self.room * 7 / 8).into_iter().collect();
+        self.map.retain(|id, all| { all.retain(|t| !gone.contains(&(id.clone(), t.size))); !all.is_empty() });
     }
     fn ask(&mut self, id: &str, size: Size) {
         let k = (id.to_owned(), size);
-        if id.is_empty() || self.asked.contains(&k) || self.retry_at.get(&k).is_some_and(|at| *at > self.now) { return }
+        if id.is_empty() || self.asked.contains(&k) || self.retry_at.get(&(id.to_owned(), size.source())).is_some_and(|at| *at > self.now) { return }
         self.asked.insert(k.clone()); self.busy += 1; self.jobs.lock().unwrap().push(k); let _ = self.bell.send(());
     }
     /// Best texture available right now, plus how long it has been there (for fading in).
     pub fn get(&mut self, id: &str, want: Size) -> Option<(TextureId, f32)> {
-        let mut best = None;
-        for s in [want, Size::M, Size::L, Size::S] {
-            if let Some(t) = self.map.get_mut(&(id.to_owned(), s)) { t.used = self.frame; best = Some((t.tex.id(), (self.now - t.born) as f32, s)); break }
-        }
-        if best.is_none_or(|b| (b.2 as u32) < want as u32) { self.ask(id, want) }
-        best.map(|(t, a, s)| (t, if s == want && s == Size::L { 1.0 } else { a }))
+        let best = self.map.get_mut(id).and_then(|all| { let i = nearest(all.iter().map(|t| t.size), want)?; let t = &mut all[i]; t.used = self.frame; Some((t.tex.id(), (self.now - t.born) as f32, t.size)) });
+        if best.is_none_or(|b| b.2 < want) { self.ask(id, want) }
+        best.map(|(t, age, _)| (t, age))
     }
     pub fn palette(&mut self, id: &str) -> Option<Palette> { let p = self.pals.get(id).copied(); if p.is_none() { self.ask(id, Size::M) } p }
 }
+
+/// How much memory covers may take: several windows full of them, so scrolling back finds them still there.
+fn room(window: egui::Vec2) -> usize { ((window.x * window.y) as usize * 4 * 6).clamp(24 << 20, 72 << 20) }
+/// Which of these to let go of to win back `need` bytes, oldest first. What was drawn a moment ago stays, however much it takes.
+fn spare<K>(mut all: Vec<(u64, usize, K)>, frame: u64, need: usize) -> Vec<K> {
+    all.retain(|t| frame - t.0 > 2); all.sort_by_key(|t| t.0); let mut won = 0;
+    all.into_iter().take_while(|t| { let more = won < need; won += t.1; more }).map(|t| t.2).collect()
+}
+/// The smallest that is large enough, or else the largest there is.
+fn nearest(have: impl Iterator<Item = Size>, want: Size) -> Option<usize> { have.enumerate().min_by_key(|(_, s)| if *s >= want { (0, s.0) } else { (1, u16::MAX - s.0) }).map(|x| x.0) }
 
 /// A cover for something drawn outside the window. Waits for the server if it has to.
 pub fn picture(api: &Api, id: &str) -> Option<ColorImage> { if id.is_empty() { return None } load(api, &(id.to_owned(), Size::L)).map(|x| x.0) }
@@ -90,11 +117,11 @@ fn decode(b: &[u8]) -> Option<image::DynamicImage> { let mut r = image::ImageRea
 fn load(api: &Api, (id, size): &Key) -> Option<(ColorImage, Palette)> {
     let disk = disk_cache();
     let account = api.server.key();
-    let px = *size as u32;
-    for candidate in [Size::S, Size::M, Size::L].map(|s| s as u32).into_iter().filter(|&s| s >= px) {
-        let path = store::cover_path(&account, id, candidate);
+    let px = size.source().px();
+    for candidate in [Size::S, Size::M, Size::L].into_iter().filter(|s| s >= size) {
+        let path = store::cover_path(&account, id, candidate.px());
         let Some(bytes) = disk.lock().unwrap().read(&path) else { continue };
-        if let Some(img) = decode(&bytes) { return Some(cover_image(img, px)) }
+        if let Some(img) = decode(&bytes) { return Some(cover_image(img, *size)) }
         disk.lock().unwrap().remove(&path);
     }
 
@@ -113,9 +140,9 @@ fn load(api: &Api, (id, size): &Key) -> Option<(ColorImage, Palette)> {
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, 88).encode_image(&small)
         };
         if result.is_ok() { disk.lock().unwrap().write(&path, encoded.get_ref()); }
-        return Some(cover_image(small, px));
+        return Some(cover_image(small, *size));
     }
-    Some(cover_image(img, px))
+    Some(cover_image(img, *size))
 }
 
 fn square_cover(img: image::DynamicImage) -> image::DynamicImage {
@@ -126,11 +153,22 @@ fn square_cover(img: image::DynamicImage) -> image::DynamicImage {
     img.crop_imm((w - side) / 2, (h - side) / 2, side, side)
 }
 
-fn cover_image(mut img: image::DynamicImage, px: u32) -> (ColorImage, Palette) {
+fn cover_image(mut img: image::DynamicImage, size: Size) -> (ColorImage, Palette) {
+    let px = size.source().px();
     if img.width().max(img.height()) > px * 3 / 2 { img = img.resize(px, px, image::imageops::FilterType::Triangle) }
     let img = square_cover(img);
-    let img = img.to_rgba8(); let (w, h) = (img.width() as usize, img.height() as usize);
-    (ColorImage::from_rgba_unmultiplied([w, h], &img), Palette::extract(&img, w, h))
+    let img = img.into_rgba8(); let (w, h) = (img.width() as usize, img.height() as usize);
+    // The colours come from the whole picture, so they are the same whatever size it is kept at.
+    let pal = Palette::extract(&img, w, h); let img = ColorImage::from_rgba_unmultiplied([w, h], &img);
+    (shrink(img, size.px()), pal)
+}
+
+/// Cuts a picture down to `px` wide, unless it is about that already.
+fn shrink(img: ColorImage, px: u32) -> ColorImage {
+    let [w, h] = img.resolution(); if w * 8 <= px as usize * 9 { return img }
+    let Some(from) = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(w as u32, h as u32, img.as_raw()) else { return img };
+    let small = image::imageops::resize(&from, px, px, image::imageops::FilterType::CatmullRom);
+    ColorImage::from_rgba_premultiplied([px as usize; 2], &small)
 }
 
 fn disk_cache() -> &'static Mutex<DiskCache> {
@@ -215,6 +253,34 @@ impl DiskCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cover_is_as_large_as_it_is_drawn() {
+        for (px, size) in [(44.0, 96), (96.0, 96), (97.0, 128), (186.0, 192), (387.0, 420), (460.0, 420), (461.0, 520), (900.0, 1000), (4000.0, 1000)] { assert_eq!(Size::fit(px).px(), size, "{px}") }
+        for s in Size::STEPS { assert!([Size::S, Size::M, Size::L].contains(&s.source()) && s.source() >= s) }
+        assert_eq!([Size(96), Size(128), Size(420), Size(520)].map(|s| s.source().px()), [96, 420, 420, 1000]);
+    }
+    #[test]
+    fn the_nearest_size_stands_in_until_the_right_one_is_there() {
+        let of = |have: &[u16], want| nearest(have.iter().map(|s| Size(*s)), Size(want)).map(|i| have[i]);
+        assert_eq!(of(&[], 192), None); assert_eq!(of(&[96, 192, 420], 192), Some(192));
+        assert_eq!(of(&[96, 1000, 420], 192), Some(420)); assert_eq!(of(&[96, 192], 420), Some(192));
+    }
+    #[test]
+    fn covers_on_screen_are_never_let_go() {
+        let all = || vec![(100, 10, "now"), (99, 10, "just now"), (40, 10, "a while ago"), (7, 10, "long ago")];
+        assert_eq!(spare(all(), 100, 5), ["long ago"]); assert_eq!(spare(all(), 100, 11), ["long ago", "a while ago"]); assert_eq!(spare(all(), 100, 999), ["long ago", "a while ago"]);
+        assert_eq!(room(egui::vec2(1440.0, 900.0)), 1440 * 900 * 24); assert_eq!(room(egui::vec2(7680.0, 4320.0)), 72 << 20); assert_eq!(room(egui::Vec2::ZERO), 24 << 20);
+    }
+    #[test]
+    fn a_smaller_cover_keeps_the_colours_of_the_whole_one() {
+        let img = || image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(420, 420, |x, y| image::Rgb([(x / 2) as u8, (y / 2) as u8, 120])));
+        let (whole, a) = cover_image(img(), Size::M); let (small, b) = cover_image(img(), Size(192));
+        assert_eq!((whole.resolution(), small.resolution()), ([420; 2], [192; 2])); assert_eq!(format!("{a:?}"), format!("{b:?}"));
+        let (p, q) = (small[(96, 96)], whole[(210, 210)]); for (p, q) in p.to_array().into_iter().zip(q.to_array()) { assert!(p.abs_diff(q) <= 2, "{p} {q}") }
+        // Nothing to win by cutting down what is nearly the right size, and small pictures aren't blown up.
+        assert_eq!(shrink(ColorImage::filled([430; 2], egui::Color32::RED), 420).resolution(), [430; 2]); assert_eq!(shrink(ColorImage::filled([50; 2], egui::Color32::RED), 96).resolution(), [50; 2]);
+    }
 
     #[test]
     fn disk_budget_keeps_the_recently_used_covers() {
