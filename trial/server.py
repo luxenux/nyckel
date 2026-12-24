@@ -1,5 +1,5 @@
 """A pretend music server with three songs: a PNG cover, no cover, a WebP cover. Prints what it is asked for."""
-import base64, http.server, io, json, os, struct, hashlib, sys, math, zlib
+import base64, http.server, io, socketserver, json, os, struct, hashlib, sys, math, zlib
 PORT = 4555
 def png(w, h, c):
     raw = b''.join(b'\0' + bytes(c) * w for _ in range(h)); chunk = lambda k, d: struct.pack('>I', len(d)) + k + d + struct.pack('>I', zlib.crc32(k + d))
@@ -33,5 +33,6 @@ class H(http.server.BaseHTTPRequestHandler):
         except OSError: pass
 home = sys.argv[1]; os.makedirs(home, exist_ok=True); base = f'http://127.0.0.1:{PORT}'; key = hashlib.md5(f'{base}|trial'.encode()).digest()[:6].hex()
 json.dump({'servers': [{'kind': 'subsonic', 'base': base, 'user': 'trial', 'token': 'x', 'salt': 'y', 'uid': '', 'direct': False}], 'active': 0}, open(f'{home}/config.json', 'w'))
-json.dump({'songs': SONGS, 'at': 0, 'pos': 0.0}, open(f'{home}/queue-{key}.json', 'w')); print('ready', flush=True)
-http.server.ThreadingHTTPServer(('127.0.0.1', PORT), H).serve_forever()
+json.dump({'songs': SONGS, 'at': 0, 'pos': 0.0}, open(f'{home}/queue-{key}.json', 'w'))
+class Server(socketserver.ThreadingTCPServer): allow_reuse_address = daemon_threads = True # http.server's own looks up the machine's name first
+x = Server(('127.0.0.1', PORT), H); print('ready', flush=True); x.serve_forever()
