@@ -38,5 +38,8 @@ Press ($s.TrySkipNextAsync()); Start-Sleep 2; $a = Look 'next'; Check ($a.title 
 Press ($s.TryChangeShuffleActiveAsync($true)); Press ($s.TryChangeAutoRepeatModeAsync([Windows.Media.MediaPlaybackAutoRepeatMode, Windows.Media, ContentType = WindowsRuntime]::Track)); $a = Look 'shuffle and repeat'; Check ($a.shuffle -and $a.repeat -eq 'Track') 'shuffle and repeat'
 $was = $a.status; Tap 0xB3; Start-Sleep 3; $a = Look 'the play key on a keyboard'; Check ($a.status -ne $was) 'the play key'
 Tap 0xAF; Start-Sleep 1; Shot volume; Start-Sleep 4; Tap 0x5B, 0x41; Start-Sleep 4; Shot quick; Tap 0x1B; Start-Sleep 1; Tap 0x5B, 0x4C; Start-Sleep 5; try { Shot lock } catch { "no picture of the lock screen: $_" }
+# The portable one has no entry in the Start menu.
+Stop-Process $app; Remove-Item "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Nyckel.lnk"; [void](New-Item portable -ItemType Directory); Copy-Item target\release\nyckel.exe portable\Nyckel.exe; Start-Sleep 20
+$app = Start-Process portable\Nyckel.exe -PassThru; Start-Sleep 12; "portable: $(@($all.GetSessions() | ForEach-Object { $_.SourceAppUserModelId }) -join ', ')"; Get-StartApps | Where-Object Name -eq Nyckel | Format-List; Tap 0x5B, 0x41; Start-Sleep 4; Shot portable; Tap 0x1B
 "-- server"; Get-Content server.log; "-- app"; Get-Content app.err; Stop-Process $app, $server -ErrorAction SilentlyContinue
 if ($bad) { throw "not right: $($bad -join '; ')" }; 'all good'
