@@ -2,13 +2,13 @@
 <h1 align="center">Nyckel</h1>
 <p align="center">A music player for the songs on your own server.<br>Written in Rust for Linux, Windows and macOS.</p>
 
-Hi there! Welcome to Nyckel. This is an audio player that utilitzes [Navidrome](https://www.navidrome.org), [Jellyfin](https://jellyfin.org) and other servers that speak Subsonic! It's a native program, built in rust! It's incredibly small, stable, smooth, and optimized! Oh, also, the name comes from the *nyckelharpa*. It's a Swedish fiddle played with keys.
+Hi there! Welcome to Nyckel. This is an audio player that utilizes [Navidrome](https://www.navidrome.org), [Jellyfin](https://jellyfin.org) and other servers that speak Subsonic! It's a native program, built in rust! It's incredibly small, stable, smooth, and optimized! Oh, also, the name comes from the *nyckelharpa*. It's a Swedish fiddle played with keys.
 
 ## Supported Systems!
 
 | System | Download | Then |
 | --- | --- | --- |
-| **Windows** 10 or 11 | [Nyckel-Setup.exe](https://github.com/luxenux/nyckel/releases/latest/download/Nyckel-Setup.exe) | It's got a nice and simple installer! Actually, it's bigger than the app itself at the time of writing this. It puts Nyckel is in the Start menu. |
+| **Windows** 10 or 11 | [Nyckel-Setup.exe](https://github.com/luxenux/nyckel/releases/latest/download/Nyckel-Setup.exe) | It's got a nice and simple installer! Actually, it's bigger than the app itself at the time of writing this. It puts Nyckel in the Start menu. |
 | **macOS** 11 or later | [Nyckel.dmg](https://github.com/luxenux/nyckel/releases/latest/download/Nyckel.dmg) | Easy and simple! Click and drag Nyckel to Applications folder. |
 | **Any Linux** | [Nyckel-x86_64.AppImage](https://github.com/luxenux/nyckel/releases/latest/download/Nyckel-x86_64.AppImage) | For my fellow Linux users, you gotta give it permissions to run (see below if needed) and then open it! I also gave it the liberty of adding itself to your app launcher, unless you don't want that..? |
 | **Debian 12, Ubuntu 22.04, Mint 21** or later | [nyckel_amd64.deb](https://github.com/luxenux/nyckel/releases/latest/download/nyckel_amd64.deb) | `sudo apt install ./nyckel_amd64.deb` |
@@ -30,7 +30,7 @@ Linux needs a system from 2022 or later (glibc 2.35), sorry!
 
 ### Check your download!
 
-You don't even need to take my word, GitHub builds every download from the code you see here. It never builds from my own someone else's own computer! If you're an ultra-skeptic, there are two ways to check yours:
+You don't even need to take my word, GitHub builds every download from the code you see here. It never builds from my own or someone else's computer! If you're an ultra-skeptic, there are two ways to check yours:
 
 - **Is it the same file?** Compare its checksum with the line for it in [SHA256SUMS](https://github.com/luxenux/nyckel/releases/latest/download/SHA256SUMS). `Get-FileHash Nyckel-Setup.exe` shows it on Windows, `shasum -a 256 Nyckel.dmg` on a Mac and `sha256sum` on Linux!
 - **Where does it come from?** Releases after 0.3.2 also carry a signed record of the code and the build that made them, and [GitHub's command line tool](https://cli.github.com) checks it once you are signed in:
@@ -83,7 +83,7 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 - Smart DJ keeps the music going when your queue runs out, with songs from your library that go well with what you just heard. You can always Turn it off at the top of the queue or under **Settings, Sound** if you hate it :(
 
 **Lyrics**
-- Function's like spicetify, light up lyrics when your files or server have the timing
+- Functions like spicetify, light up lyrics when your files or server have the timing
 - Second singers, backing vocals, translations and pronunciation
 - Can look up missing lyrics online if you turn that on, and prioritizes the version with the best timings!
 
