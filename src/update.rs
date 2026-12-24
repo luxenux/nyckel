@@ -85,6 +85,12 @@ fn swap(new: &Path, at: &Path) -> R<()> {
     if let Err(e) = go() { let _ = fs::remove_file(&next); return Err(disk(e)) }
     let old = if cfg!(windows) { Some(aside(at)?) } else { None }; fs::rename(&next, at).map_err(|e| { if let Some(o) = &old { let _ = fs::rename(o, at); } let _ = fs::remove_file(&next); disk(e) })
 }
+/// Puts the folder `new` where `at` is. The one that was there waits at `old`, and comes back if that fails.
+fn trade(new: &Path, at: &Path, old: &Path) -> R<()> { fs::rename(at, old).map_err(disk)?; fs::rename(new, at).map_err(|e| { let _ = fs::rename(old, at); disk(e) }) }
+/// Deletes a folder. The system may still be looking through an app that has just moved, so it gets a few tries.
+fn clear(dir: &Path) { for left in (0..5).rev() { match fs::remove_dir_all(dir) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => if left == 0 { eprintln!("could not delete {}: {e}", dir.display()) } else { thread::sleep(Duration::from_millis(200)) }, _ => return } } }
+/// Where an update of a Mac app keeps the new copy until it is complete, and the old one until it can go.
+fn beside(app: &Path) -> (PathBuf, PathBuf) { (app.with_file_name(".Nyckel-new.app"), app.with_file_name(".Nyckel-old.app")) }
 /// A program that comes with the system, by its full path. By name alone, Windows would first look beside Nyckel itself.
 fn tool(name: &str) -> PathBuf { if cfg!(windows) { env::var_os("SystemRoot").map_or("C:/Windows".into(), PathBuf::from).join("System32").join(name) } else { let dirs: &[&str] = if cfg!(target_os = "macos") { &["/usr/bin", "/bin"] } else { &[] }; dirs.iter().map(|d| Path::new(d).join(name)).find(|p| p.is_file()).unwrap_or(name.into()) } }
 fn unpack(file: &Path, dir: &Path) -> R<()> { let tar = tool(if cfg!(windows) { "tar.exe" } else { "tar" }); run(Command::new(tar).arg("-xf").arg(file).arg("-C").arg(dir)) }
@@ -135,10 +141,13 @@ impl Job {
             // Installed for everyone, so Windows asks first. The installer closes this window and opens the new version.
             How::Setup(_) => run(Command::new(file).args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/FORCECLOSEAPPLICATIONS", "/relaunch=1"]))?,
             How::Bundle(app) => {
-                let (disk_at, beside) = (self.dir.join("disk"), |n: &str| app.with_file_name(n)); let (new, old) = (beside(".Nyckel-new.app"), beside(".Nyckel-old.app")); for d in [&new, &old] { let _ = fs::remove_dir_all(d); } fs::create_dir_all(&disk_at).map_err(disk)?;
+                let (disk_at, (new, old)) = (self.dir.join("disk"), beside(app)); for d in [&new, &old] { clear(d) } fs::create_dir_all(&disk_at).map_err(disk)?;
                 run(Command::new(tool("hdiutil")).args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"]).arg(&disk_at).arg(file))?;
-                let r = run(Command::new(tool("ditto")).arg(disk_at.join("Nyckel.app")).arg(&new)).and_then(|_| run(Command::new(tool("codesign")).args(["--verify", "--strict"]).arg(&new))).and_then(|_| { fs::rename(app, &old).map_err(disk)?; fs::rename(&new, app).map_err(|e| { let _ = fs::rename(&old, app); disk(e) }) });
-                let _ = run(Command::new(tool("hdiutil")).args(["detach", "-force"]).arg(&disk_at)); for d in [&new, &old] { let _ = fs::remove_dir_all(d); } r?
+                let copied = run(Command::new(tool("ditto")).arg(disk_at.join("Nyckel.app")).arg(&new)).and_then(|_| run(Command::new(tool("codesign")).args(["--verify", "--strict"]).arg(&new)));
+                // The disk image can take its time to go, so it goes before the swap. After that, only quick things are left.
+                let _ = run(Command::new(tool("hdiutil")).args(["detach", "-force"]).arg(&disk_at)); let r = copied.and_then(|_| trade(&new, app, &old)); for d in [&new, &old] { clear(d) } r?;
+                // A Mac finds apps by name in a list of its own. Left to itself, it can take a moment to notice the new one.
+                if let Err(e) = run(Command::new("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister").arg("-f").arg(app)) { eprintln!("could not tell macOS about the new version: {e}") }
             }
             How::Package(p) => {
                 let zypper = Path::new("/usr/bin/zypper").exists(); let with: &[&str] = match p { Pack::Deb => &["apt-get", "install", "-y"], Pack::Arch => &["pacman", "-U", "--noconfirm"], Pack::Rpm if zypper => &["zypper", "--non-interactive", "install", "--allow-unsigned-rpm"], Pack::Rpm => &["dnf", "install", "-y"] };
@@ -159,6 +168,8 @@ impl Job {
     fn sweep(&self) {
         let each = |d: &Path, f: &dyn Fn(&Path)| for e in fs::read_dir(d).into_iter().flatten().flatten() { f(&e.path()) };
         if cfg!(windows) && matches!(self.how, How::Setup(_) | How::Folder(_)) && let Some(d) = exe().parent() { let old = format!("{}.old-", exe().file_stem().unwrap_or_default().to_string_lossy()); each(d, &|p| if p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with(&old) && n.ends_with(".exe") }) { let _ = fs::remove_file(p); }) }
+        // Only with the app itself in its place: halfway through a swap, the old copy is the only one there is.
+        if let How::Bundle(app) = &self.how { let (_, old) = beside(app); if old.is_dir() && app.is_dir() { clear(&old) } }
         if let Some(d) = self.dir.parent() { each(d, &|p| if fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > HOUR)) { let _ = fs::remove_dir_all(p); }) }
     }
 }
@@ -243,6 +254,17 @@ mod tests {
     fn refuses_a_damaged_download() { let (s, now, _) = trial("bad", "99.0.0", true, false); assert!(matches!(s, State::Failed(Some(_), _)), "{s:?}"); assert_eq!(now, b"old"); }
     #[test]
     fn stays_put_otherwise() { for (tag, v, other) in [("same", VERSION, false), ("older", "0.0.1", false), ("elsewhere", "99.0.0", true)] { assert_eq!(trial(tag, v, false, other), (State::Current, b"old".to_vec(), State::Current), "{tag}") } }
+    #[test]
+    fn swaps_a_mac_app() {
+        let d = env::temp_dir().join(format!("nyckel-update-mac-{}", std::process::id())); let _ = fs::remove_dir_all(&d); let app = d.join("Nyckel.app"); let (new, old) = beside(&app);
+        let make = |at: &Path, what: &str| { fs::create_dir_all(at.join("Contents")).unwrap(); fs::write(at.join("Contents/what"), what).unwrap() }; let is = |at: &Path| fs::read_to_string(at.join("Contents/what")).ok(); let some = |s: &str| Some(s.to_owned());
+        make(&app, "one"); assert!(trade(&new, &app, &old).is_err()); assert_eq!((is(&app), is(&old)), (some("one"), None), "no new one, so the old one stays");
+        make(&new, "two"); trade(&new, &app, &old).unwrap(); assert_eq!((is(&app), is(&new), is(&old)), (some("two"), None, some("one")));
+        // Whatever an update couldn't delete goes at the next start, unless it is the only copy.
+        let j = Job::from("http://127.0.0.1:9".into(), How::Bundle(app.clone()), d.join("cache/updates/1"), |_| ()); let away = d.join("away.app");
+        fs::rename(&app, &away).unwrap(); j.sweep(); assert_eq!(is(&old), some("one")); fs::rename(&away, &app).unwrap(); j.sweep(); assert_eq!((is(&app), old.exists()), (some("two"), false));
+        clear(&old); fs::remove_dir_all(&d).unwrap();
+    }
     #[test]
     fn says_when_github_is_away() { let last = Arc::new(Mutex::new(State::Idle)); let l = last.clone(); Job::from("http://127.0.0.1:9".into(), How::Hand, env::temp_dir().join("nyckel-none"), move |s| *l.lock().unwrap() = s).look(); assert_eq!(*last.lock().unwrap(), State::Failed(None, "I can't reach GitHub right now.".into())); }
 }
