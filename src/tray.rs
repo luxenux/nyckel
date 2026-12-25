@@ -22,6 +22,10 @@ impl Tray {
         let s = Says { line: if n.uid == 0 { "Nyckel".into() } else if n.artist.is_empty() { n.title.clone() } else { format!("{} by {}", n.title, n.artist) }, playing: n.playing, loaded: n.uid > 0 };
         if s != self.says { self.says = s; if let Some(i) = &self.icon { i.say(&self.says) } }
     }
+    /// Whether there is a player on the lock screen, which only a Mac needs: the others bring their own.
+    pub fn lock(&self, on: bool) {
+        #[cfg(target_os = "macos")] if let Some(i) = &self.icon { i.lock(on) } #[cfg(not(target_os = "macos"))] let _ = on;
+    }
     /// Whether closing to the tray is on offer here.
     pub fn can(&self) -> bool { self.icon.is_some() && self.has.can.load(Relaxed) }
     /// Whether something is there right now to bring a closed window back with.
@@ -202,10 +206,10 @@ mod sys {
     pub fn already() -> bool { false }
     pub fn hide() { if let Some(m) = MainThreadMarker::new() { NSApplication::sharedApplication(m).hide(None) } }
 
-    pub struct Icon { m: MainThreadMarker, player: Retained<Player>, item: RefCell<Option<Retained<NSStatusItem>>> }
+    pub struct Icon { m: MainThreadMarker, player: Retained<Player>, lock: Retained<Player>, item: RefCell<Option<Retained<NSStatusItem>>> }
     impl Icon {
         /// The Dock is there whether or not the icon is.
-        pub fn start(ctx: Context, ask: Sender<Ask>, sh: Arc<Shared>, has: Arc<Has>) -> Option<Icon> { let m = MainThreadMarker::new()?; has.can.store(true, Relaxed); has.up.store(true, Relaxed); Some(Icon { m, player: Player::new(m, ctx, ask, sh), item: RefCell::default() }) }
+        pub fn start(ctx: Context, ask: Sender<Ask>, sh: Arc<Shared>, has: Arc<Has>) -> Option<Icon> { let m = MainThreadMarker::new()?; has.can.store(true, Relaxed); has.up.store(true, Relaxed); Some(Icon { m, player: Player::new(m, ctx.clone(), ask.clone(), sh.clone(), false), lock: Player::new(m, ctx, ask, sh, true), item: RefCell::default() }) }
         pub fn show(&self, on: bool, s: &Says) {
             let mut item = self.item.borrow_mut(); if !on { self.player.icon(None); return if let Some(i) = item.take() { NSStatusBar::systemStatusBar().removeStatusItem(&i) } }
             if item.is_none() {
@@ -220,7 +224,8 @@ mod sys {
             drop(item); self.say(s)
         }
         pub fn say(&self, s: &Says) { if let Some(b) = self.item.borrow().as_ref().and_then(|i| i.button(self.m)) { b.setToolTip(Some(&NSString::from_str(&s.line))) } }
-        pub fn plays(&self, n: &Now, dark: Option<bool>, wave: Option<Arc<Vec<f32>>>) { self.player.say(n, dark, wave) }
-        pub fn hint(&self) {} pub fn stop(self) { self.show(false, &Says::default()) }
+        pub fn plays(&self, n: &Now, dark: Option<bool>, wave: Option<Arc<Vec<f32>>>) { self.player.say(n, dark, wave.clone()); self.lock.say(n, dark, wave) }
+        pub fn lock(&self, on: bool) { self.lock.allow(on) }
+        pub fn hint(&self) {} pub fn stop(self) { self.lock.allow(false); self.show(false, &Says::default()) }
     }
 }

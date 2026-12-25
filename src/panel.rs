@@ -1,7 +1,7 @@
-//! What opens under Nyckel's icon in a Mac's menu bar: a small player in the same material and colours as the window.
-//! It has to work while that window is hidden, and without bringing Nyckel to the front. A window of egui's can't, so
-//! the system draws this one.
-use crate::{audio::Shared, color::{Lab, Palette, Theme}, covers, media::{Ask, Now}, motion::{self, Spec, Spring, mix}, widgets::{RUBIK, time}};
+//! The small player a Mac gets, in the same material and colours as the window: under the icon in the menu bar, and on the
+//! lock screen. It has to work while the window is hidden, and without bringing Nyckel to the front. A window of egui's
+//! can't, so the system draws this one.
+use crate::{audio::Shared, color::{Lab, Palette, Theme, lerp}, covers, media::{Ask, Now}, motion::{self, Spec, Spring, mix}, widgets::{RUBIK, time}};
 use crate::app::Repeat;
 use block2::RcBlock;
 use crossbeam_channel::Sender;
@@ -10,11 +10,13 @@ use egui_phosphor::regular as ic;
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::AnyObject, sel};
 use objc2_app_kit::*;
 use objc2_core_foundation::{CFData, CFNumber, CFRetained};
+use objc2_core_graphics::{CGDisplayIsAsleep, CGMainDisplayID};
 use objc2_core_text::{CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorFromData};
-use objc2_foundation::{NSAffineTransform, NSArray, NSAttributedString, NSDictionary, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer};
+use objc2_foundation::{NSAffineTransform, NSArray, NSAttributedString, NSDate, NSDictionary, NSDistributedNotificationCenter, NSNotificationSuspensionBehavior, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer};
 use std::{cell::{Cell, RefCell}, path::PathBuf, ptr::NonNull, sync::Arc, time::Instant};
 
-const WIDE: f64 = 336.0; const TALL: f64 = 322.0; const ROUND: f64 = 26.0;
+/// The lock screen gets less of it: nothing there can open Nyckel, and nobody should quit it from there.
+const WIDE: f64 = 336.0; const TALL: f64 = 322.0; const LOCKED: f64 = 252.0; const ROUND: f64 = 26.0;
 /// The trough the song lies in, and the bars in it.
 const TROUGH: NSRect = rect(20.0, 116.0, 296.0, 44.0); const WAVE: NSRect = rect(37.0, 123.0, 262.0, 30.0); const BAR: f64 = 2.5; const GAP: f64 = 2.5;
 const COVER: NSRect = rect(20.0, 20.0, 80.0, 80.0); const WORDS: NSRect = rect(116.0, 18.0, 200.0, 84.0); const KEYS: f64 = 208.0;
@@ -57,21 +59,22 @@ fn outline(f: &NSFont, s: &str) -> Retained<NSBezierPath> {
 
 struct State {
     now: Now, dark: Option<bool>, calm: bool, wave: Option<Arc<Vec<f32>>>, art: Option<PathBuf>, cover: Option<Retained<NSImage>>, before: Option<Retained<NSImage>>,
-    goal: Palette, pal: Palette, dk: Spring, swap: Spring, open: Spring, glyph: Spring, hot: Spring, rise: Spring, keys: Vec<Key>, last: Instant, head: f64, been_key: bool, drag: bool, sent: Option<(Instant, f64)>,
+    goal: Palette, pal: Palette, dk: Spring, swap: Spring, open: Spring, glyph: Spring, hot: Spring, rise: Spring, keys: Vec<Key>, last: Instant, head: f64, been_key: bool, drag: bool, moved: Instant, sent: Option<(Instant, f64)>,
 }
-pub struct Inside { ctx: Context, ask: Sender<Ask>, sh: Arc<Shared>, fonts: Option<Fonts>, seek: Retained<NSSlider>, words: Retained<NSTextField>, window: RefCell<Option<Retained<Window>>>, timer: RefCell<Option<Retained<NSTimer>>>, watch: RefCell<Option<Retained<AnyObject>>>, icon: RefCell<Option<Retained<NSStatusBarButton>>>, shut_at: Cell<Option<Instant>>, home: Cell<NSPoint>, s: RefCell<State> }
+pub struct Inside { lock: bool, locked: Cell<bool>, allowed: Cell<bool>, ctx: Context, ask: Sender<Ask>, sh: Arc<Shared>, fonts: Option<Fonts>, seek: Retained<NSSlider>, words: Retained<NSTextField>, window: RefCell<Option<Retained<Window>>>, timer: RefCell<Option<Retained<NSTimer>>>, watch: RefCell<Option<Retained<AnyObject>>>, icon: RefCell<Option<Retained<NSStatusBarButton>>>, shut_at: Cell<Option<Instant>>, home: Cell<NSPoint>, s: RefCell<State> }
 
 define_class!(
     // SAFETY: a panel asks nothing of its subclasses, and this one has no Drop.
     #[unsafe(super(NSPanel))]
     #[thread_kind = MainThreadOnly]
     #[name = "NyckelPanel"]
+    #[ivars = bool]
     pub struct Window;
 
     impl Window {
-        /// Without a title bar it would get no keys otherwise.
+        /// Without a title bar it would get no keys otherwise. On the lock screen they are for the password.
         #[unsafe(method(canBecomeKeyWindow))]
-        fn can_be_key(&self) -> bool { true }
+        fn can_be_key(&self) -> bool { *self.ivars() }
         /// Escape.
         #[unsafe(method(cancelOperation:))]
         fn cancel(&self, _: Option<&AnyObject>) { self.orderOut(None) }
@@ -104,19 +107,27 @@ define_class!(
         fn sought(&self, x: &NSSlider) { let uid = { let mut s = self.ivars().s.borrow_mut(); s.sent = Some((Instant::now(), x.doubleValue())); s.now.uid }; self.asks(Ask::Goto(uid, x.doubleValue() as f32)) }
         #[unsafe(method(tick:))]
         fn tick(&self, _: &NSTimer) { self.step() }
+        #[unsafe(method(screenLocked:))]
+        fn screen_locked(&self, _: Option<&AnyObject>) { self.ivars().locked.set(true); self.greet() }
+        #[unsafe(method(screenUnlocked:))]
+        fn screen_unlocked(&self, _: Option<&AnyObject>) { self.ivars().locked.set(false); self.shut() }
         #[unsafe(method(keyDown:))]
         fn key(&self, e: &NSEvent) { match e.keyCode() { 49 => self.does(What::Play), 53 => self.shut(), 123 => self.asks(Ask::Skip(-5.0)), 124 => self.asks(Ask::Skip(5.0)), _ => {} } }
     }
 );
 
 impl Player {
-    pub fn new(m: MainThreadMarker, ctx: Context, ask: Sender<Ask>, sh: Arc<Shared>) -> Retained<Player> {
+    /// `lock` makes the one for the lock screen, which comes and goes by itself.
+    pub fn new(m: MainThreadMarker, ctx: Context, ask: Sender<Ask>, sh: Arc<Shared>, lock: bool) -> Retained<Player> {
         // SAFETY: the targets are set below, once there is something to aim at.
         let seek = unsafe { NSSlider::sliderWithValue_minValue_maxValue_target_action(0.0, 0.0, 1.0, None, None, m) }; let words = NSTextField::labelWithString(&NSString::from_str(""), m); let still = Spring::default();
-        let s = State { now: Now::default(), dark: None, calm: false, wave: None, art: None, cover: None, before: None, goal: Palette::default(), pal: Palette::default(), dk: still, swap: Spring::at(1.0), open: still, glyph: still, hot: still, rise: still, keys: vec![], last: Instant::now(), head: 0.0, been_key: false, drag: false, sent: None };
-        let i = Inside { ctx, ask, sh, fonts: Fonts::load(), seek, words, window: RefCell::default(), timer: RefCell::default(), watch: RefCell::default(), icon: RefCell::default(), shut_at: Cell::new(None), home: Cell::new(NSPoint::ZERO), s: RefCell::new(s) };
-        let this = Self::alloc(m).set_ivars(i); let v: Retained<Player> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, WIDE, TALL)] }; v.furnish(m); v
+        let s = State { now: Now::default(), dark: None, calm: false, wave: None, art: None, cover: None, before: None, goal: Palette::default(), pal: Palette::default(), dk: still, swap: Spring::at(1.0), open: still, glyph: still, hot: still, rise: still, keys: vec![], last: Instant::now(), head: 0.0, been_key: false, drag: false, moved: Instant::now(), sent: None };
+        let i = Inside { lock, locked: Cell::new(false), allowed: Cell::new(!lock), ctx, ask, sh, fonts: Fonts::load(), seek, words, window: RefCell::default(), timer: RefCell::default(), watch: RefCell::default(), icon: RefCell::default(), shut_at: Cell::new(None), home: Cell::new(NSPoint::ZERO), s: RefCell::new(s) };
+        let this = Self::alloc(m).set_ivars(i); let v: Retained<Player> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, WIDE, if lock { LOCKED } else { TALL })] }; v.furnish(m);
+        // There is no call to ask about the lock screen, but this is said to whoever listens.
+        if lock { let c = NSDistributedNotificationCenter::defaultCenter(); for (name, what) in [("com.apple.screenIsLocked", sel!(screenLocked:)), ("com.apple.screenIsUnlocked", sel!(screenUnlocked:))] { unsafe { c.addObserver_selector_name_object_suspensionBehavior(&v, what, Some(&NSString::from_str(name)), None, NSNotificationSuspensionBehavior::DeliverImmediately) } } } v
     }
+    fn tall(&self) -> f64 { if self.ivars().lock { LOCKED } else { TALL } }
     /// The system's own buttons and slider lie unseen on top of what is drawn. They bring the keyboard, the screen reader and the feel along.
     fn furnish(&self, m: MainThreadMarker) {
         let i = self.ivars(); let x = WIDE * 0.5; let (open, quit) = (self.pill(What::Open), self.pill(What::Quit)); let y = TALL - 20.0 - 40.0;
@@ -126,7 +137,7 @@ impl Player {
         let knob = 20.0; i.seek.setFrame(rect(WAVE.origin.x - knob * 0.5, TROUGH.origin.y, WAVE.size.width + knob, TROUGH.size.height)); i.seek.setAlphaValue(0.0); i.seek.setContinuous(false); i.seek.setAccessibilityLabel(Some(&NSString::from_str("Position")));
         // SAFETY: `sought:` takes a slider and `picked:` a button, and the view outlives what lies in it.
         unsafe { i.seek.setTarget(Some(self)); i.seek.setAction(Some(sel!(sought:))) }
-        let keys = all.into_iter().enumerate().map(|(n, (what, at))| {
+        let keys = all.into_iter().filter(|(w, _)| !i.lock || !matches!(w, What::Open | What::Quit)).enumerate().map(|(n, (what, at))| {
             let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(""), Some(self), Some(sel!(picked:)), m) }; b.setTransparent(true); b.setBordered(false); b.setTag(n as isize); b.setFrame(at); self.addSubview(&b);
             Key { what, at, button: b, level: Spring::default(), over: Spring::default() }
         }).collect(); self.addSubview(&i.seek); i.s.borrow_mut().keys = keys; self.name()
@@ -155,7 +166,7 @@ impl Player {
     /// `dark` is `None` when that is up to the system. `wave` is how loud the song is along the way, once that is known.
     pub fn say(&self, n: &Now, dark: Option<bool>, wave: Option<Arc<Vec<f32>>>) {
         let i = self.ivars(); let mut s = i.s.borrow_mut(); let same = s.now == *n && s.dark == dark && s.wave.as_ref().map(Arc::as_ptr) == wave.as_ref().map(Arc::as_ptr); if same { return }
-        if s.now.uid != n.uid || s.wave.is_none() { s.rise = Spring::default() } s.now = n.clone(); s.dark = dark; s.wave = wave; drop(s); if self.is_open() { self.dress(); self.name(); self.setNeedsDisplay(true) }
+        if s.now.uid != n.uid || s.wave.is_none() { s.rise = Spring::default() } s.now = n.clone(); s.dark = dark; s.wave = wave; s.moved = Instant::now(); drop(s); if self.is_open() { self.dress(); self.name(); self.setNeedsDisplay(true); if let Some(t) = &*i.timer.borrow() { t.setFireDate(&NSDate::now()) } } if i.locked.get() { self.greet() }
     }
     /// Gets the cover and its colours. Only while someone is looking, so a closed panel costs nothing.
     fn dress(&self) {
@@ -170,18 +181,29 @@ impl Player {
         // The click that closed it by landing outside may have been on the icon, and shouldn't open it again.
         if self.ivars().shut_at.get().is_some_and(|t| t.elapsed().as_millis() < 250) { return } self.open()
     }
+    pub fn allow(&self, on: bool) { let i = self.ivars(); i.allowed.set(on); if !on { self.shut() } else if i.locked.get() { self.greet() } }
+    /// Comes up on the lock screen if there is music, and then stays until there is nothing left to control.
+    fn greet(&self) {
+        let i = self.ivars(); let (on, plays) = { let s = i.s.borrow(); (s.now.uid > 0, s.now.playing) }; if self.is_open() { return if !on { self.shut() } } if !plays || !i.allowed.get() { return } let m = self.mtm(); let Some(screen) = NSScreen::screens(m).firstObject() else { return };
+        let w = i.window.borrow_mut().get_or_insert_with(|| self.frame_it(m)).clone(); let r = screen.frame(); i.home.set(NSPoint::new(r.origin.x + (r.size.width - WIDE) * 0.5, r.origin.y + (r.size.height - LOCKED) * 0.5)); self.come(&w);
+        if !sky::raise(&w) { eprintln!("no player on this Mac's lock screen"); self.shut(); i.allowed.set(false) }
+    }
     fn open(&self) {
         let i = self.ivars(); let m = self.mtm(); let Some(b) = i.icon.borrow().clone() else { return }; let Some(bar) = b.window() else { return };
         let w = i.window.borrow_mut().get_or_insert_with(|| self.frame_it(m)).clone();
         // Under the middle of the icon, but never off the screen.
         let at = bar.convertRectToScreen(b.convertRect_toView(b.bounds(), None)); let room = bar.screen().or_else(|| NSScreen::mainScreen(m)).map_or(rect(0.0, 0.0, 1e4, 1e4), |s| s.frame());
         let x = (at.origin.x + at.size.width * 0.5 - WIDE * 0.5).min(room.origin.x + room.size.width - WIDE - 10.0).max(room.origin.x + 10.0); i.home.set(NSPoint::new(x, at.origin.y - 8.0 - TALL));
-        let calm = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(); self.dress(); self.name();
-        { let mut s = i.s.borrow_mut(); s.calm = calm; s.pal = s.goal; s.dk = Spring::at(self.dark(&s) as u8 as f32); s.swap = Spring::at(1.0); s.before = None; s.open = Spring::at(if calm { 1.0 } else { 0.0 }); s.glyph = Spring::at(s.now.playing as u8 as f32); s.last = Instant::now(); s.been_key = false; for k in &mut s.keys { k.level = Spring::at(rest(k.what)); k.over = Spring::default() } }
-        self.place(&w); w.orderFrontRegardless(); w.makeKeyWindow(); w.makeFirstResponder(Some(self)); w.invalidateShadow(); b.highlight(true);
-        // SAFETY: `tick:` takes a timer, and closing the panel ends it.
-        let t = unsafe { NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(1.0 / 60.0, self, sel!(tick:), None, true) }; unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&t, NSRunLoopCommonModes) } *i.timer.borrow_mut() = Some(t);
+        self.come(&w); w.makeKeyWindow(); w.makeFirstResponder(Some(self)); b.highlight(true);
         let me = self.retain(); let away = RcBlock::new(move |_: NonNull<NSEvent>| me.shut()); *i.watch.borrow_mut() = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown, &away)
+    }
+    /// Comes in, and keeps up with the music from then on.
+    fn come(&self, w: &Window) {
+        let i = self.ivars(); let calm = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(); self.dress(); self.name();
+        { let mut s = i.s.borrow_mut(); s.calm = calm; s.pal = s.goal; s.dk = Spring::at(self.dark(&s) as u8 as f32); s.swap = Spring::at(1.0); s.before = None; s.open = Spring::at(if calm { 1.0 } else { 0.0 }); s.glyph = Spring::at(s.now.playing as u8 as f32); s.last = Instant::now(); s.moved = s.last; s.been_key = false; for k in &mut s.keys { k.level = Spring::at(rest(k.what)); k.over = Spring::default() } }
+        self.place(w); w.orderFrontRegardless(); w.invalidateShadow();
+        // SAFETY: `tick:` takes a timer, and closing the panel ends it.
+        let t = unsafe { NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(1.0 / 60.0, self, sel!(tick:), None, true) }; unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&t, NSRunLoopCommonModes) } *i.timer.borrow_mut() = Some(t)
     }
     fn retain(&self) -> Retained<Player> { unsafe { Retained::retain(std::ptr::from_ref(self).cast_mut()) }.expect("still here") }
     pub fn shut(&self) {
@@ -191,7 +213,7 @@ impl Player {
     }
     fn frame_it(&self, m: MainThreadMarker) -> Retained<Window> {
         // A panel like this takes keys and clicks without its program coming to the front, and so without the hidden window.
-        let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel; let w: Retained<Window> = unsafe { msg_send![Window::alloc(m), initWithContentRect: rect(0.0, 0.0, WIDE, TALL), styleMask: style, backing: NSBackingStoreType::Buffered, defer: true] };
+        let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel; let w = Window::alloc(m).set_ivars(!self.ivars().lock); let w: Retained<Window> = unsafe { msg_send![super(w), initWithContentRect: rect(0.0, 0.0, WIDE, self.tall()), styleMask: style, backing: NSBackingStoreType::Buffered, defer: true] };
         // SAFETY: it belongs to this side, which lets go of it by itself.
         unsafe { w.setReleasedWhenClosed(false) } w.setTitle(&NSString::from_str("Nyckel")); w.setOpaque(false); w.setBackgroundColor(Some(&NSColor::clearColor())); w.setHasShadow(true); w.setLevel(NSPopUpMenuWindowLevel); w.setCanHide(false); w.setHidesOnDeactivate(false); w.setAnimationBehavior(NSWindowAnimationBehavior::None);
         w.setCollectionBehavior(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary | NSWindowCollectionBehavior::IgnoresCycle); w.setContentView(Some(self)); w
@@ -206,7 +228,9 @@ impl Player {
         let i = self.ivars(); let Some(w) = i.window.borrow().clone() else { return }; let key = w.isKeyWindow(); let gone = { let mut s = i.s.borrow_mut(); s.been_key |= key; s.been_key && !key }; if gone || !w.isVisible() { return self.shut() }
         // The system turns it off again after a click.
         if let Some(b) = &*i.icon.borrow() { b.highlight(true) }
-        let at = self.convertPoint_fromView(w.mouseLocationOutsideOfEventStream(), None); let (opening, moved) = self.follow(at); if opening { self.place(&w) } if moved { self.setNeedsDisplay(true) }
+        let at = self.convertPoint_fromView(w.mouseLocationOutsideOfEventStream(), None); let (opening, moved) = self.follow(at); if opening { self.place(&w) } if moved { self.setNeedsDisplay(true); i.s.borrow_mut().moved = Instant::now() }
+        // Looks less often once nothing is going on, and hardly at all while the screen is off. A Mac can stay locked for days.
+        let still = i.s.borrow().moved.elapsed().as_millis() > 400; let next = if i.lock && CGDisplayIsAsleep(CGMainDisplayID()) { 2.0 } else if still { if i.lock { 0.15 } else { 0.05 } } else { 0.0 }; if next > 0.0 && let Some(t) = &*i.timer.borrow() { t.setFireDate(&NSDate::dateWithTimeIntervalSinceNow(next)) }
     }
     /// Moves everything on by one step. Tells whether the panel is still coming in, and whether anything looks different.
     fn follow(&self, at: NSPoint) -> (bool, bool) {
@@ -259,11 +283,11 @@ impl Player {
         if dn > 0.01 { let q = depth * dn as f64; let k = (dn * 1.4).min(1.0) * a; let deep = fill.map_or(th.shade, |f| f.gamma_multiply(0.45).to_opaque()); apart(|| { shape.addClip(); ns(deep, 0.10 * k).setFill(); shape.fill(); let hole = NSBezierPath::bezierPathWithRect(far); hole.appendBezierPath(&shape); hole.setWindingRule(NSWindingRule::EvenOdd); cast(deep, if fill.is_some() { 0.55 } else { th.shade_a } * k, q * 0.707, q * 1.9 + 0.6, &hole); if fill.is_none() { cast(th.shine, th.shine_a * 0.85 * k, -q * 0.707, q * 1.9 + 0.6, &hole) } }) }
     }
     /// The colour of the material somewhere on the panel.
-    fn face(&self, th: &Theme, (x, y): (f64, f64)) -> Color32 { let t = ((x / WIDE + y / TALL) * 0.5) as f32; ground(th, 0).mix(ground(th, 1), t).color() }
+    fn face(&self, th: &Theme, (x, y): (f64, f64)) -> Color32 { let t = ((x / WIDE + y / self.tall()) * 0.5) as f32; ground(th, 0).mix(ground(th, 1), t).color() }
 
     fn paint(&self) {
         let i = self.ivars(); let s = i.s.borrow(); let th = Theme::new(&s.pal, s.dk.x.clamp(0.0, 1.0)); let th = &th; let n = &s.now; let loaded = n.uid > 0; let (ink, ink2, ink3) = (ns(th.text, 1.0), ns(th.text2, 1.0), ns(th.text3, 1.0));
-        let all = rect(0.0, 0.0, WIDE, TALL); let card = oval(all, ROUND); card.addClip();
+        let all = rect(0.0, 0.0, WIDE, self.tall()); let card = oval(all, ROUND); card.addClip();
         if let Some(g) = NSGradient::initWithStartingColor_endingColor(NSGradient::alloc(), &ns(ground(th, 0).color(), 1.0), &ns(ground(th, 1).color(), 1.0)) { g.drawInBezierPath_angle(&card, 45.0) }
         let edge = oval(grow(all, -0.5), ROUND - 0.5); edge.setLineWidth(1.0); ns(th.shine, mix(0.8, 0.55, th.dark)).setStroke(); edge.stroke();
 
@@ -289,9 +313,10 @@ impl Player {
 
         for k in &s.keys {
             let on = k.button.isEnabled(); let a = if on { 1.0 } else { 0.38 }; let (lv, o) = (k.level.x.clamp(-1.15, 1.3), k.over.x.clamp(0.0, 1.0)); let c = mid(k.at); let r = k.at.size.height * 0.5; let sunk = match k.what { What::Shuffle => n.shuffle, What::Repeat => n.repeat != Repeat::Off, _ => false };
-            let col = ns(crate::color::lerp(th.text2, th.text, o), a); let col = if sunk { ns(th.mark, a) } else { col };
+            let col = ns(lerp(th.text2, th.text, o), a); let col = if sunk { ns(th.mark, a) } else { col };
             match k.what {
-                What::Play => { let d = 56.0 * (1.0 + 0.04 * o as f64); self.mould(th, around(c.0, c.1, d, d), d * 0.5, if on { lv } else { 0.4 }, 6.2, Some(th.accent), a); play(c, 16.8, s.glyph.x.clamp(0.0, 1.0) as f64, &ns(th.on_accent, a)) }
+                // Its two halves overlap, so what is out of use pales by its colour rather than by letting things through.
+                What::Play => { let d = 56.0 * (1.0 + 0.04 * o as f64); let body = lerp(self.face(th, c), th.accent, a); self.mould(th, around(c.0, c.1, d, d), d * 0.5, if on { lv } else { 0.4 }, 6.2, Some(body), 1.0); play(c, 16.8, s.glyph.x.clamp(0.0, 1.0) as f64, &ns(lerp(body, th.on_accent, a), 1.0)) }
                 What::Open | What::Quit => { let (g, name) = label(k.what); self.mould(th, k.at, r, lv, 4.6, None, 1.0); let x = k.at.origin.x + 16.0; self.icon_at(g, (x + 7.0, c.1), 16.0, &col, false); self.text(name, rect(x + 20.0, c.1 - 9.0, k.at.size.width - 32.0, 18.0), 13.5, 620.0, &col, NSTextAlignment::Left, 1) }
                 _ => { let (g, size) = match k.what { What::Shuffle => (ic::SHUFFLE, 18.0), What::Prev => (ic::SKIP_BACK, 20.0), What::Next => (ic::SKIP_FORWARD, 20.0), _ => (if n.repeat == Repeat::One { ic::REPEAT_ONCE } else { ic::REPEAT }, 18.0) }; self.mould(th, k.at, r, lv, 4.2, None, a); self.icon_at(g, c, size * (1.0 + 0.05 * lv as f64), &col, false) }
             }
@@ -299,7 +324,35 @@ impl Player {
             if self.window().and_then(|w| w.firstResponder()).is_some_and(|f| std::ptr::addr_eq(&*f, &*k.button)) { let p = oval(grow(k.at, 3.0), r + 3.0); p.setLineWidth(2.0); ns(th.mark, 1.0).setStroke(); p.stroke() }
         }
         // A groove between the music and Nyckel itself.
+        if i.lock { return }
         let y = TALL - 20.0 - 40.0 - 14.0; let line = |y: f64, c: Color32, a: f32| { ns(c, a).setFill(); NSBezierPath::fillRect(rect(20.0, y, WIDE - 40.0, 1.0)) }; line(y, th.shade, th.shade_a * 0.55); line(y + 1.0, th.shine, th.shine_a * 0.7)
+    }
+}
+/// Puts a window on the lock screen. macOS shows no music there, and has no official way for a program to add it. So
+/// this looks up what the system's own notifications use there. If that is ever gone, there is just no player.
+mod sky {
+    use super::Window;
+    use objc2_foundation::{NSArray, NSNumber, NSProcessInfo};
+    use std::{cell::Cell, ffi::{CStr, c_char, c_int, c_void}};
+    unsafe extern "C" { fn dlopen(path: *const c_char, how: c_int) -> *mut c_void; fn dlsym(from: *mut c_void, name: *const c_char) -> *mut c_void; }
+    type Numbers = *const NSArray<NSNumber>;
+    /// Where notifications go while the screen is locked: just in front of it.
+    const LEVEL: c_int = 400;
+
+    thread_local! { static SPACE: Cell<u64> = const { Cell::new(0) } }
+
+    pub fn raise(w: &Window) -> bool {
+        // Before macOS 14 the password sat in the middle, where this goes.
+        if NSProcessInfo::processInfo().operatingSystemVersion().majorVersion < 14 { return false }
+        // SAFETY: these have looked like this for as long as they have been around, and nothing is called that isn't there.
+        unsafe {
+            let lib = dlopen(c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight".as_ptr(), 1); if lib.is_null() { return false } let get = |n: &CStr| { let f = dlsym(lib, n.as_ptr()); (!f.is_null()).then_some(f) };
+            let (Some(me), Some(make), Some(lift), Some(show), Some(add)) = (get(c"SLSMainConnectionID"), get(c"SLSSpaceCreate"), get(c"SLSSpaceSetAbsoluteLevel"), get(c"SLSShowSpaces"), get(c"SLSSpaceAddWindowsAndRemoveFromSpaces")) else { return false };
+            let me: extern "C" fn() -> c_int = std::mem::transmute(me); let make: extern "C" fn(c_int, c_int, c_int) -> u64 = std::mem::transmute(make); let lift: extern "C" fn(c_int, u64, c_int) -> c_int = std::mem::transmute(lift); let show: extern "C" fn(c_int, Numbers) -> c_int = std::mem::transmute(show); let add: extern "C" fn(c_int, u64, Numbers, c_int) -> c_int = std::mem::transmute(add);
+            let me = me(); let one = |n: i64| NSArray::from_retained_slice(&[NSNumber::new_i64(n)]);
+            // One layer in front of the lock screen is enough for every time it is locked.
+            if SPACE.get() == 0 { let s = make(me, 1, 0); if s == 0 || lift(me, s, LEVEL) != 0 { return false } show(me, &*one(s as i64)); SPACE.set(s) } add(me, SPACE.get(), &*one(w.windowNumber() as i64), 7); true
+        }
     }
 }
 const HOW: NSStringDrawingOptions = NSStringDrawingOptions(NSStringDrawingOptions::UsesLineFragmentOrigin.0 | NSStringDrawingOptions::TruncatesLastVisibleLine.0);
