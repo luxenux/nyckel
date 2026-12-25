@@ -5,13 +5,13 @@ permissions: { contents: read }
 jobs:
   lock:
     if: contains(github.event.head_commit.message, 'lock')
-    strategy: { fail-fast: false, matrix: { on: [macos-15, macos-26, macos-15-intel], who: [other, nyckel], exclude: [{ on: macos-15-intel, who: nyckel }] } }
+    strategy: { fail-fast: false, matrix: { on: [macos-15, macos-26], who: [music, quicktime] } }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - run: bash trial/lock2.sh ${{ matrix.who }}
+      - run: bash trial/lock3.sh ${{ matrix.who }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "shot-${{ matrix.on }}-${{ matrix.who }}", path: "shot*.png" }
