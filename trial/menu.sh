@@ -10,7 +10,7 @@ osascript -e 'tell application "System Events" to key code 49'; sleep 3
 P=$(ax 'get position of menu bar item 1 of menu bar 2'); Z=$(ax 'get size of menu bar item 1 of menu bar 2'); echo "icon at $P, $Z"; X=$(( ${P%%,*} + ${Z%%,*} / 2 )); Y=12
 look start; ./click click $X $Y; sleep 1.5; screencapture -x shot-1-open.png; look 'panel open'
 W=$(ax 'get position of (first window whose size is {336, 322})'); echo "panel at $W"; L=${W%%,*}; T=${W##*, }; at() { echo "$((L + $1)) $((T + $2))"; }
-echo "what a screen reader finds:"; ax 'get {role, description, value, help} of UI elements of (first window whose size is {336, 322})' | cut -c1-900
+echo "what a screen reader finds:"; N='(first window whose size is {336, 322})'; for q in "role of UI elements of $N" "description of buttons of $N" "enabled of buttons of $N" "value of static texts of $N" "{description, value} of slider 1 of $N"; do echo "  $q: $(ax "get $q" | cut -c1-400)"; done
 ./click move $(at 230 208); sleep .6; screencapture -x shot-2-pointing.png; ./click click $(at 230 208); sleep 2.5; look 'after Next'; screencapture -x shot-3-next.png
 ./click click $(at 168 208); sleep 1.5; look 'after Pause'; ./click click $(at 168 208); sleep 1; ./click drag $(at 60 138) $(at 200 138); sleep 2; look 'after dragging to about 0:56'; screencapture -x shot-4-dragged.png
 ./click click 500 700; sleep 1; look 'clicked beside it'; ./click click $X $Y; sleep 1; look 'opened again'; ./click click $X $Y; sleep 1; look 'icon clicked again'; ./click click $X $Y; sleep 1; osascript -e 'tell application "System Events" to key code 53'; sleep 1; look 'escape'
