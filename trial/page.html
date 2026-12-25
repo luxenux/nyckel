@@ -1,4 +1,0 @@
-<!doctype html><title>Other player</title><audio id=a src="/rest/stream?id=other" loop></audio><script>
-navigator.mediaSession.metadata = new MediaMetadata({ title: 'From another player', artist: 'Somebody', album: 'Elsewhere', artwork: [{ src: '/rest/getCoverArt?id=red', sizes: '300x300', type: 'image/png' }] });
-for (const k of ['play', 'pause', 'nexttrack', 'previoustrack']) navigator.mediaSession.setActionHandler(k, () => k == 'pause' ? a.pause() : a.play()); a.play().then(() => document.title = 'playing', e => document.title = 'no: ' + e)
-</script>
