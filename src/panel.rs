@@ -350,14 +350,15 @@ mod sky {
     pub fn raise(w: &Window) -> bool {
         // Before macOS 14 the password sat in the middle, where this goes.
         if NSProcessInfo::processInfo().operatingSystemVersion().majorVersion < 14 { return false }
-        // SAFETY: these have looked like this for as long as they have been around, and nothing is called that isn't there.
+        // SAFETY: these have looked like this for as long as they have been around, and nothing is called that isn't there. Only the
+        // first two answer: what the others seem to return is left over from something else on some Macs.
         unsafe {
             let lib = dlopen(c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight".as_ptr(), 1); if lib.is_null() { return false } let get = |n: &CStr| { let f = dlsym(lib, n.as_ptr()); (!f.is_null()).then_some(f) };
             let (Some(me), Some(make), Some(lift), Some(show), Some(add)) = (get(c"SLSMainConnectionID"), get(c"SLSSpaceCreate"), get(c"SLSSpaceSetAbsoluteLevel"), get(c"SLSShowSpaces"), get(c"SLSSpaceAddWindowsAndRemoveFromSpaces")) else { return false };
-            let me: extern "C" fn() -> c_int = std::mem::transmute(me); let make: extern "C" fn(c_int, c_int, c_int) -> u64 = std::mem::transmute(make); let lift: extern "C" fn(c_int, u64, c_int) -> c_int = std::mem::transmute(lift); let show: extern "C" fn(c_int, Numbers) -> c_int = std::mem::transmute(show); let add: extern "C" fn(c_int, u64, Numbers, c_int) -> c_int = std::mem::transmute(add);
+            let me: extern "C" fn() -> c_int = std::mem::transmute(me); let make: extern "C" fn(c_int, c_int, c_int) -> u64 = std::mem::transmute(make); let lift: extern "C" fn(c_int, u64, c_int) = std::mem::transmute(lift); let show: extern "C" fn(c_int, Numbers) = std::mem::transmute(show); let add: extern "C" fn(c_int, u64, Numbers, c_int) = std::mem::transmute(add);
             let me = me(); let one = |n: i64| NSArray::from_retained_slice(&[NSNumber::new_i64(n)]);
             // One layer in front of the lock screen is enough for every time it is locked.
-            if SPACE.get() == 0 { let s = make(me, 1, 0); if s == 0 || lift(me, s, LEVEL) != 0 { return false } show(me, &*one(s as i64)); SPACE.set(s) } add(me, SPACE.get(), &*one(w.windowNumber() as i64), 7); true
+            if SPACE.get() == 0 { let s = make(me, 1, 0); if s == 0 { return false } lift(me, s, LEVEL); show(me, &*one(s as i64)); SPACE.set(s) } add(me, SPACE.get(), &*one(w.windowNumber() as i64), 7); true
         }
     }
 }
