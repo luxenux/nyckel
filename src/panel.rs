@@ -106,7 +106,11 @@ define_class!(
         #[unsafe(method(picked:))]
         fn picked(&self, b: &NSButton) { let k = b.tag() as usize; let what = self.ivars().s.borrow().keys.get(k).map(|k| k.what); if let Some(w) = what { self.does(w) } }
         #[unsafe(method(sought:))]
-        fn sought(&self, x: &NSSlider) { let uid = { let mut s = self.ivars().s.borrow_mut(); s.sent = Some((Instant::now(), x.doubleValue())); s.now.uid }; self.asks(Ask::Goto(uid, x.doubleValue() as f32)) }
+        fn sought(&self, x: &NSSlider) {
+            // A busy slider can be behind when the button is let go, so what counts is where that was. Keys have no such place.
+            let up = NSApplication::sharedApplication(self.mtm()).currentEvent().filter(|e| e.r#type() == NSEventType::LeftMouseUp).map(|e| self.convertPoint_fromView(e.locationInWindow(), None).x);
+            let (uid, to) = { let mut s = self.ivars().s.borrow_mut(); let to = up.map_or(x.doubleValue(), |at| ((at - WAVE.origin.x) / WAVE.size.width).clamp(0.0, 1.0) * s.now.secs.max(1.0) as f64); s.sent = Some((Instant::now(), to)); (s.now.uid, to) }; self.asks(Ask::Goto(uid, to as f32))
+        }
         #[unsafe(method(tick:))]
         fn tick(&self, _: &NSTimer) { self.step() }
         #[unsafe(method(screenLocked:))]
