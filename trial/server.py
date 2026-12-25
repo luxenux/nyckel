@@ -19,6 +19,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if m in ('stream', 'download', 'getCoverArt', 'scrobble'): print(m, i, q.get('size', [''])[0], flush=True)
         if m in ('stream', 'download'): return self.send(SOUND, 'audio/wav')
         if m == 'getCoverArt': return self.send(COVERS[i], 'image/webp' if i == 'webp' else 'image/png') if i in COVERS else self.send(b'', 'text/plain', 404)
+        if m == 'page.html': return self.send(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'page.html'), 'rb').read(), 'text/html')
         r = {'status': 'ok', 'version': '1.16.1', 'type': 'pretend', 'openSubsonic': True}
         if m == 'getSong': r['song'] = next(s for s in SONGS if s['id'] == i)
         self.send(json.dumps({'subsonic-response': r}).encode(), 'application/json')
