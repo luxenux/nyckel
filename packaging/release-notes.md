@@ -2,10 +2,10 @@ Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers.
 
 ## What's new
 
-- Your media keys work on Windows and Mac now! Play, pause and skip from your keyboard, without going back to Nyckel first.
-- The song and its cover show up where your system keeps its media controls: on the lock screen, in the quick settings on Windows and in Control Centre on a Mac. If there's a seek bar, you can jump around in the song from there, too.
-- On a Mac, play something in Nyckel first. Until then, macOS doesn't know I'm there and the play key may open Apple Music instead.
-- On Linux? You had all of this already, so nothing changes for you :)
+- Lock your Mac while music plays, and I'm there now! A little player with the cover, the song and all the buttons sits right on the lock screen, so you can pause or skip without your password. It needs macOS 14 or later, and Settings has a switch for it.
+- I told you last time that your song would show up on a Mac's lock screen. It didn't, because macOS doesn't show music there by itself. Sorry about that! Now I bring my own player. Apple has no official way to do this, so a future macOS could take it away again. The rest of me would keep working.
+- My icon in the menu bar on a Mac opens a proper player too, in the colours of the song that's playing. The plain old menu is gone.
+- When a new song starts while my window is closed, its cover comes along now, wherever your system shows what's playing. That one is for Windows and Linux as well :)
 
 ## Installation
 
