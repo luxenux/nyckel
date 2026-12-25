@@ -232,12 +232,12 @@ impl Player {
         let i = self.ivars(); let Some(w) = i.window.borrow().clone() else { return }; let key = w.isKeyWindow(); let gone = { let mut s = i.s.borrow_mut(); s.been_key |= key; s.been_key && !key }; if gone || !w.isVisible() { return self.shut() }
         // The system turns it off again after a click.
         if let Some(b) = &*i.icon.borrow() && !b.isHighlighted() { b.highlight(true) }
-        let at = self.convertPoint_fromView(w.mouseLocationOutsideOfEventStream(), None); let (opening, moved) = self.follow(at); if opening { self.place(&w) } if moved { self.setNeedsDisplay(true); i.s.borrow_mut().moved = Instant::now() }
+        let at = self.convertPoint_fromView(w.mouseLocationOutsideOfEventStream(), None); let (opening, moved, passed) = self.follow(at); if opening { self.place(&w) } if moved || passed { self.setNeedsDisplay(true) } if moved { i.s.borrow_mut().moved = Instant::now() }
         // Looks less often once nothing is going on, and hardly at all while the screen is off. A Mac can stay locked for days.
         let still = i.s.borrow().moved.elapsed().as_millis() > 400; let next = if i.lock && CGDisplayIsAsleep(CGMainDisplayID()) { 2.0 } else if still { if i.lock { 0.15 } else { 0.05 } } else { 0.0 }; if next > 0.0 && let Some(t) = &*i.timer.borrow() { t.setFireDate(&NSDate::dateWithTimeIntervalSinceNow(next)) }
     }
-    /// Moves everything on by one step. Tells whether the panel is still coming in, and whether anything looks different.
-    fn follow(&self, at: NSPoint) -> (bool, bool) {
+    /// Moves everything on by one step. Tells whether the panel is still coming in, whether anything else is on the move, and whether the song has got any further.
+    fn follow(&self, at: NSPoint) -> (bool, bool, bool) {
         let i = self.ivars(); let held = NSEvent::pressedMouseButtons() & 1 == 1; let pos = i.sh.pos() as f64; let mut s = i.s.borrow_mut(); let s = &mut *s; let dt = s.last.elapsed().as_secs_f32().min(0.05); s.last = Instant::now(); let calm = s.calm; let moved = Cell::new(false);
         let go = |x: &mut Spring, to: f32, by: Spec| { let more = if calm { let m = x.x != to; *x = Spring::at(to); m } else { x.step(to, by, dt) }; moved.set(moved.get() | more) };
         for k in &mut s.keys {
@@ -249,8 +249,8 @@ impl Player {
         // While it is being dragged the slider knows best, and otherwise the music does, once it has got to where it was sent.
         let secs = s.now.secs.max(1.0) as f64; if s.sent.is_some_and(|(t, to)| t.elapsed().as_millis() > 1500 || (pos - to).abs() < 1.0) { s.sent = None }
         let head = if s.drag { i.seek.doubleValue() } else { s.sent.map_or(pos, |x| x.1) }.clamp(0.0, secs); if !s.drag { i.seek.setDoubleValue(head) }
-        if (head - s.head).abs() / secs * WAVE.size.width * 2.0 > 1.0 || head as u32 != s.head as u32 { s.head = head; moved.set(true); i.seek.setAccessibilityValueDescription(Some(&NSString::from_str(&format!("{} of {}", time(head as f32), time(secs as f32))))) }
-        (was != s.open.x, moved.get())
+        let passed = head as u32 != s.head as u32 || (!i.lock || s.drag) && (head - s.head).abs() / secs * WAVE.size.width * 2.0 > 1.0; if passed { s.head = head; i.seek.setAccessibilityValueDescription(Some(&NSString::from_str(&format!("{} of {}", time(head as f32), time(secs as f32))))) }
+        (was != s.open.x, moved.get(), passed)
     }
 
     // ---- looks -----------------------------------------------------------------------------------
