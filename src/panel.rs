@@ -13,7 +13,7 @@ use objc2_core_foundation::{CFData, CFNumber, CFRetained};
 use objc2_core_graphics::{CGDisplayIsAsleep, CGMainDisplayID};
 use objc2_core_text::{CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorFromData};
 use objc2_foundation::{NSAffineTransform, NSArray, NSAttributedString, NSDate, NSDictionary, NSDistributedNotificationCenter, NSNotificationSuspensionBehavior, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer};
-use std::{cell::{Cell, RefCell}, path::PathBuf, ptr::NonNull, sync::Arc, time::Instant};
+use std::{cell::{Cell, OnceCell, RefCell}, path::PathBuf, ptr::NonNull, rc::Rc, sync::Arc, time::Instant};
 
 /// The lock screen gets less of it: nothing there can open Nyckel, and nobody should quit it from there.
 const WIDE: f64 = 336.0; const TALL: f64 = 322.0; const LOCKED: f64 = 252.0; const ROUND: f64 = 26.0;
@@ -39,6 +39,8 @@ struct Key { what: What, at: NSRect, button: Retained<NSButton>, level: Spring, 
 
 struct Fonts { rubik: CFRetained<CTFontDescriptor>, line: Retained<NSFont>, fill: Retained<NSFont> }
 impl Fonts {
+    /// Both players share them, and they are only read once one of the two opens.
+    fn get() -> Option<Rc<Fonts>> { thread_local! { static FONTS: OnceCell<Option<Rc<Fonts>>> = const { OnceCell::new() } } FONTS.with(|f| f.get_or_init(|| Fonts::load().map(Rc::new)).clone()) }
     fn load() -> Option<Fonts> {
         // SAFETY: all of this is plain font data that is built in.
         let open = |b: &'static [u8]| unsafe { CTFontManagerCreateFontDescriptorFromData(&CFData::from_static_bytes(b)) }; let plain = |v: egui_phosphor::Variant| open(v.font_bytes()).map(|d| font(&d, 100.0));
@@ -61,7 +63,7 @@ struct State {
     now: Now, dark: Option<bool>, calm: bool, wave: Option<Arc<Vec<f32>>>, art: Option<PathBuf>, cover: Option<Retained<NSImage>>, before: Option<Retained<NSImage>>,
     goal: Palette, pal: Palette, dk: Spring, swap: Spring, open: Spring, glyph: Spring, hot: Spring, rise: Spring, keys: Vec<Key>, last: Instant, head: f64, been_key: bool, drag: bool, moved: Instant, sent: Option<(Instant, f64)>,
 }
-pub struct Inside { lock: bool, locked: Cell<bool>, allowed: Cell<bool>, ctx: Context, ask: Sender<Ask>, sh: Arc<Shared>, fonts: Option<Fonts>, seek: Retained<NSSlider>, words: Retained<NSTextField>, window: RefCell<Option<Retained<Window>>>, timer: RefCell<Option<Retained<NSTimer>>>, watch: RefCell<Option<Retained<AnyObject>>>, icon: RefCell<Option<Retained<NSStatusBarButton>>>, shut_at: Cell<Option<Instant>>, home: Cell<NSPoint>, s: RefCell<State> }
+pub struct Inside { lock: bool, locked: Cell<bool>, allowed: Cell<bool>, ctx: Context, ask: Sender<Ask>, sh: Arc<Shared>, seek: Retained<NSSlider>, words: Retained<NSTextField>, window: RefCell<Option<Retained<Window>>>, timer: RefCell<Option<Retained<NSTimer>>>, watch: RefCell<Option<Retained<AnyObject>>>, icon: RefCell<Option<Retained<NSStatusBarButton>>>, shut_at: Cell<Option<Instant>>, home: Cell<NSPoint>, s: RefCell<State> }
 
 define_class!(
     // SAFETY: a panel asks nothing of its subclasses, and this one has no Drop.
@@ -122,11 +124,13 @@ impl Player {
         // SAFETY: the targets are set below, once there is something to aim at.
         let seek = unsafe { NSSlider::sliderWithValue_minValue_maxValue_target_action(0.0, 0.0, 1.0, None, None, m) }; let words = NSTextField::labelWithString(&NSString::from_str(""), m); let still = Spring::default();
         let s = State { now: Now::default(), dark: None, calm: false, wave: None, art: None, cover: None, before: None, goal: Palette::default(), pal: Palette::default(), dk: still, swap: Spring::at(1.0), open: still, glyph: still, hot: still, rise: still, keys: vec![], last: Instant::now(), head: 0.0, been_key: false, drag: false, moved: Instant::now(), sent: None };
-        let i = Inside { lock, locked: Cell::new(false), allowed: Cell::new(!lock), ctx, ask, sh, fonts: Fonts::load(), seek, words, window: RefCell::default(), timer: RefCell::default(), watch: RefCell::default(), icon: RefCell::default(), shut_at: Cell::new(None), home: Cell::new(NSPoint::ZERO), s: RefCell::new(s) };
-        let this = Self::alloc(m).set_ivars(i); let v: Retained<Player> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, WIDE, if lock { LOCKED } else { TALL })] }; v.furnish(m);
+        let i = Inside { lock, locked: Cell::new(false), allowed: Cell::new(!lock), ctx, ask, sh, seek, words, window: RefCell::default(), timer: RefCell::default(), watch: RefCell::default(), icon: RefCell::default(), shut_at: Cell::new(None), home: Cell::new(NSPoint::ZERO), s: RefCell::new(s) };
+        let this = Self::alloc(m).set_ivars(i); let v: Retained<Player> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, WIDE, if lock { LOCKED } else { TALL })] }; if !lock { return v }
         // There is no call to ask about the lock screen, but this is said to whoever listens.
-        if lock { let c = NSDistributedNotificationCenter::defaultCenter(); for (name, what) in [("com.apple.screenIsLocked", sel!(screenLocked:)), ("com.apple.screenIsUnlocked", sel!(screenUnlocked:))] { unsafe { c.addObserver_selector_name_object_suspensionBehavior(&v, what, Some(&NSString::from_str(name)), None, NSNotificationSuspensionBehavior::DeliverImmediately) } } } v
+        let c = NSDistributedNotificationCenter::defaultCenter(); for (name, what) in [("com.apple.screenIsLocked", sel!(screenLocked:)), ("com.apple.screenIsUnlocked", sel!(screenUnlocked:))] { unsafe { c.addObserver_selector_name_object_suspensionBehavior(&v, what, Some(&NSString::from_str(name)), None, NSNotificationSuspensionBehavior::DeliverImmediately) } } v
     }
+    /// It won't be needed any more.
+    pub fn end(&self) { self.allow(false); unsafe { NSDistributedNotificationCenter::defaultCenter().removeObserver(self) } }
     fn tall(&self) -> f64 { if self.ivars().lock { LOCKED } else { TALL } }
     /// The system's own buttons and slider lie unseen on top of what is drawn. They bring the keyboard, the screen reader and the feel along.
     fn furnish(&self, m: MainThreadMarker) {
@@ -140,7 +144,7 @@ impl Player {
         let keys = all.into_iter().filter(|(w, _)| !i.lock || !matches!(w, What::Open | What::Quit)).enumerate().map(|(n, (what, at))| {
             let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(""), Some(self), Some(sel!(picked:)), m) }; b.setTransparent(true); b.setBordered(false); b.setTag(n as isize); b.setFrame(at); self.addSubview(&b);
             Key { what, at, button: b, level: Spring::default(), over: Spring::default() }
-        }).collect(); self.addSubview(&i.seek); i.s.borrow_mut().keys = keys; self.name()
+        }).collect(); self.addSubview(&i.seek); i.s.borrow_mut().keys = keys
     }
     fn asks(&self, a: Ask) { let i = self.ivars(); let _ = i.ask.send(a); i.ctx.request_repaint() }
     fn does(&self, w: What) {
@@ -199,7 +203,7 @@ impl Player {
     }
     /// Comes in, and keeps up with the music from then on.
     fn come(&self, w: &Window) {
-        let i = self.ivars(); let calm = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(); self.dress(); self.name();
+        let i = self.ivars(); let calm = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(); if i.s.borrow().keys.is_empty() { self.furnish(self.mtm()) } self.dress(); self.name();
         { let mut s = i.s.borrow_mut(); s.calm = calm; s.pal = s.goal; s.dk = Spring::at(self.dark(&s) as u8 as f32); s.swap = Spring::at(1.0); s.before = None; s.open = Spring::at(if calm { 1.0 } else { 0.0 }); s.glyph = Spring::at(s.now.playing as u8 as f32); s.last = Instant::now(); s.moved = s.last; s.been_key = false; for k in &mut s.keys { k.level = Spring::at(rest(k.what)); k.over = Spring::default() } }
         self.place(w); w.orderFrontRegardless(); w.invalidateShadow();
         // SAFETY: `tick:` takes a timer, and closing the panel ends it.
@@ -227,7 +231,7 @@ impl Player {
     fn step(&self) {
         let i = self.ivars(); let Some(w) = i.window.borrow().clone() else { return }; let key = w.isKeyWindow(); let gone = { let mut s = i.s.borrow_mut(); s.been_key |= key; s.been_key && !key }; if gone || !w.isVisible() { return self.shut() }
         // The system turns it off again after a click.
-        if let Some(b) = &*i.icon.borrow() { b.highlight(true) }
+        if let Some(b) = &*i.icon.borrow() && !b.isHighlighted() { b.highlight(true) }
         let at = self.convertPoint_fromView(w.mouseLocationOutsideOfEventStream(), None); let (opening, moved) = self.follow(at); if opening { self.place(&w) } if moved { self.setNeedsDisplay(true); i.s.borrow_mut().moved = Instant::now() }
         // Looks less often once nothing is going on, and hardly at all while the screen is off. A Mac can stay locked for days.
         let still = i.s.borrow().moved.elapsed().as_millis() > 400; let next = if i.lock && CGDisplayIsAsleep(CGMainDisplayID()) { 2.0 } else if still { if i.lock { 0.15 } else { 0.05 } } else { 0.0 }; if next > 0.0 && let Some(t) = &*i.timer.borrow() { t.setFireDate(&NSDate::dateWithTimeIntervalSinceNow(next)) }
@@ -251,7 +255,7 @@ impl Player {
 
     // ---- looks -----------------------------------------------------------------------------------
     fn style(&self, size: f64, weight: f64, c: &NSColor, align: NSTextAlignment, rows: usize) -> Retained<NSDictionary<NSString, AnyObject>> {
-        let f = self.ivars().fonts.as_ref().map_or_else(|| NSFont::systemFontOfSize(size), |f| f.rubik(size, weight)); let p = NSMutableParagraphStyle::new(); p.setAlignment(align); p.setLineBreakMode(if rows == 1 { NSLineBreakMode::ByTruncatingTail } else { NSLineBreakMode::ByWordWrapping });
+        let f = Fonts::get().map_or_else(|| NSFont::systemFontOfSize(size), |f| f.rubik(size, weight)); let p = NSMutableParagraphStyle::new(); p.setAlignment(align); p.setLineBreakMode(if rows == 1 { NSLineBreakMode::ByTruncatingTail } else { NSLineBreakMode::ByWordWrapping });
         // SAFETY: these are the kinds of values that go with these names.
         unsafe { NSDictionary::from_slices::<NSString>(&[NSFontAttributeName, NSForegroundColorAttributeName, NSParagraphStyleAttributeName], &[&*f as &AnyObject, c as &AnyObject, &**p as &AnyObject]) }
     }
@@ -259,6 +263,7 @@ impl Player {
     fn measure(&self, s: &str, size: f64, weight: f64, wide: f64, rows: usize) -> NSSize {
         let a = unsafe { NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(s), Some(&self.style(size, weight, &NSColor::blackColor(), NSTextAlignment::Left, rows))) }; let r = a.boundingRectWithSize_options_context(NSSize::new(wide, size * 1.3 * rows as f64 + 1.0), HOW, None); NSSize::new(r.size.width.ceil(), r.size.height.ceil())
     }
+    #[allow(clippy::too_many_arguments)]
     fn text(&self, s: &str, r: NSRect, size: f64, weight: f64, c: &NSColor, align: NSTextAlignment, rows: usize) {
         let a = unsafe { NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(s), Some(&self.style(size, weight, c, align, rows))) }; a.drawWithRect_options_context(r, HOW, None)
     }
@@ -268,11 +273,12 @@ impl Player {
         for ch in s.chars() { self.text(ch.encode_utf8(&mut [0; 4]), rect(x - 4.0, y - size * 0.65, w(ch) + 8.0, size * 1.3), size, 460.0, c, NSTextAlignment::Center, 1); x += w(ch) }
     }
     fn icon_at(&self, s: &str, (x, y): (f64, f64), size: f64, c: &NSColor, fill: bool) {
-        let Some(f) = &self.ivars().fonts else { return }; let f = if fill { &f.fill } else { &f.line }; let (cx, cy) = mid(outline(f, ic::CIRCLE).bounds()); let p = outline(f, s); let t = NSAffineTransform::transform(); t.translateXBy_yBy(x, y); t.scaleXBy_yBy(size / 100.0, -size / 100.0); t.translateXBy_yBy(-cx, -cy); p.transformUsingAffineTransform(&t); c.setFill(); p.fill()
+        let Some(f) = Fonts::get() else { return }; let f = if fill { &f.fill } else { &f.line }; let (cx, cy) = mid(outline(f, ic::CIRCLE).bounds()); let p = outline(f, s); let t = NSAffineTransform::transform(); t.translateXBy_yBy(x, y); t.scaleXBy_yBy(size / 100.0, -size / 100.0); t.translateXBy_yBy(-cx, -cy); p.transformUsingAffineTransform(&t); c.setFill(); p.fill()
     }
     fn pill(&self, w: What) -> f64 { let (_, s) = label(w); (self.measure(s, 13.5, 620.0, 300.0, 1).width + 20.0 + 32.0).ceil() }
 
     /// A shape in the material, as in the window: raised it casts a shadow and catches light, pressed in it is the other way round.
+    #[allow(clippy::too_many_arguments)]
     fn mould(&self, th: &Theme, r: NSRect, radius: f64, level: f32, depth: f64, fill: Option<Color32>, a: f32) {
         let (up, dn) = (level.max(0.0), (-level).max(0.0)); let shape = oval(r, radius); let face = fill.unwrap_or_else(|| self.face(th, mid(r))); let far = grow(r, 60.0);
         let cast = |c: Color32, a: f32, d: f64, blur: f64, p: &NSBezierPath| { let s = NSShadow::new(); s.setShadowColor(Some(&ns(c, a))); s.setShadowOffset(NSSize::new(d, -d)); s.setShadowBlurRadius(blur); s.set(); ns(face, 1.0).setFill(); p.fill() };

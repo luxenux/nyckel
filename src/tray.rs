@@ -226,6 +226,6 @@ mod sys {
         pub fn say(&self, s: &Says) { if let Some(b) = self.item.borrow().as_ref().and_then(|i| i.button(self.m)) { b.setToolTip(Some(&NSString::from_str(&s.line))) } }
         pub fn plays(&self, n: &Now, dark: Option<bool>, wave: Option<Arc<Vec<f32>>>) { self.player.say(n, dark, wave.clone()); self.lock.say(n, dark, wave) }
         pub fn lock(&self, on: bool) { self.lock.allow(on) }
-        pub fn hint(&self) {} pub fn stop(self) { self.lock.allow(false); self.show(false, &Says::default()) }
+        pub fn hint(&self) {} pub fn stop(self) { self.lock.end(); self.show(false, &Says::default()) }
     }
 }
