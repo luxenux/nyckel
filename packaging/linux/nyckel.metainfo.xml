@@ -31,6 +31,7 @@
   <requires><display_length compare="ge">980</display_length></requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.6" date="2026-12-25"><description><p>Shows the cover of a new song in your desktop's media controls even while the window is closed. Macs get a player on the lock screen and a new one in the menu bar.</p></description></release>
     <release version="0.6.5" date="2026-12-24"><description><p>Brings media keys and lock screen controls to Windows and Mac. Nothing changes on Linux, which had them already.</p></description></release>
     <release version="0.6.4" date="2026-12-24"><description><p>Tidies up after an update on a Mac. Nothing changes on Linux.</p></description></release>
     <release version="0.6.3" date="2026-12-24"><description><p>Uses far less memory, most of all while you scroll through a large library, and looks the same as before.</p></description></release>

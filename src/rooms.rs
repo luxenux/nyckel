@@ -60,6 +60,7 @@ impl App {
         if self.tray.can() {
             let (name, note) = if cfg!(target_os = "macos") { ("Keep playing when closed", "Close the window and I'll keep the music playing from the menu bar and the Dock. Turn this off to quit instead.") } else { ("Close to the tray", "Close the window and I'll keep the music playing from beside the clock. Turn this off to quit instead.") };
             let r = self.setting(ui, v, &mut y, name, note, x1); if self.toggle_at(ui, v, name, r, self.cfg.tray) { self.cfg.tray = !self.cfg.tray; self.tray.show(self.cfg.tray); self.cfg.save() }
+            if cfg!(target_os = "macos") { let name = "Player on the lock screen"; let r = self.setting(ui, v, &mut y, name, "Lock your Mac while music plays and I'll be there too, so you can pause or skip without your password.", x1); if self.toggle_at(ui, v, name, r, self.cfg.lock) { self.cfg.lock = !self.cfg.lock; self.tray.lock(self.cfg.lock); self.cfg.save() } }
         } else if cfg!(target_os = "linux") && self.media.door() {
             // GNOME has no tray of its own, so this has to be asked for: the music would go on with nothing on screen.
             let name = "Keep playing when closed"; let r = self.setting(ui, v, &mut y, name, "This desktop has no tray for my icon. Open Nyckel again and I'm back, or use the desktop's media controls.", x1); if self.toggle_at(ui, v, name, r, self.cfg.linger) { self.cfg.linger = !self.cfg.linger; self.cfg.save() }

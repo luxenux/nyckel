@@ -1,6 +1,6 @@
 [package]
 name = "nyckel"
-version = "0.6.5"
+version = "0.6.6"
 edition = "2024"
 description = "A fluid, native music player for Navidrome, Jellyfin and other Subsonic servers"
 license = "GPL-3.0-or-later"
@@ -55,8 +55,11 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 # Hiding the program the way a Mac does. The window library already brings these in too.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSButton", "NSCell", "NSControl", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "objc2-core-foundation"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSGeometry", "NSObject", "NSString", "NSValue", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSAccessibilityProtocols", "NSActionCell", "NSAppearance", "NSApplication", "NSAttributedString", "NSBezierPath", "NSButton", "NSButtonCell", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGradient", "NSGraphics", "NSGraphicsContext", "NSImage", "NSPanel", "NSParagraphStyle", "NSResponder", "NSScreen", "NSShadow", "NSSlider", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSStringDrawing", "NSText", "NSTextField", "NSView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFNumber"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGDirectDisplay", "CGDisplayConfiguration", "libc"] }
+objc2-core-text = { version = "0.3", default-features = false, features = ["std", "CTFont", "CTFontDescriptor", "CTFontManager", "objc2-core-graphics"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAffineTransform", "NSArray", "NSAttributedString", "NSData", "NSDate", "NSDictionary", "NSDistributedNotificationCenter", "NSGeometry", "NSNotification", "NSObject", "NSObjCRuntime", "NSProcessInfo", "NSRunLoop", "NSString", "NSTimer", "NSValue", "objc2-core-foundation"] }
 # Media keys and the lock screen.
 block2 = "0.6"
 objc2-media-player = { version = "0.3", default-features = false, features = ["std", "MPMediaEntity", "MPMediaItem", "MPNowPlayingInfoCenter", "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent", "MPRemoteControlTypes", "block2", "objc2-app-kit", "objc2-core-foundation"] }

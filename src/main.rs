@@ -25,6 +25,8 @@ mod media;
 mod motion;
 mod overlay;
 mod pages;
+#[cfg(target_os = "macos")]
+mod panel;
 mod player;
 mod rate;
 mod rooms;
