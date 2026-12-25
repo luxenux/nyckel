@@ -504,7 +504,9 @@ impl App {
             let s = &q.song; let art = self.art(s); let air = self.on_air.as_ref().filter(|a| a.0 == s.id && !a.1.is_empty()); n.uid = q.uid; n.secs = if s.live.is_empty() { s.secs } else { 0.0 }; n.track = s.track; n.next = *clip || self.next_index(true).is_some(); n.prev = true; n.album = s.album.clone(); if *clip { n.playing = true; n.secs = 0.0 }
             if !art.is_empty() {
                 let key = self.net.api.server.key();
-                n.art = [Size::M, Size::L, Size::S].into_iter().map(|s| store::cover_path(&key, &art, s.px())).find(|f| f.exists());
+                let mut at = [Size::M, Size::L, Size::S].map(|s| store::cover_path(&key, &art, s.px())).into_iter(); n.art = at.by_ref().take(2).find(|f| f.exists());
+                // The small one is meant for lists, but better than nothing until a larger one is there.
+                self.covers.keep(&art, n.art.is_some()); if n.art.is_none() { n.art = at.last().filter(|f| f.exists()) }
             }
             // Stations send "Artist - Title" as one string.
             (n.title, n.artist) = match air { Some((_, t)) => { n.album = s.title.clone(); t.split_once(" - ").map_or_else(|| (t.clone(), s.title.clone()), |(a, t)| (t.trim().to_owned(), a.trim().to_owned())) } None => (s.title.clone(), s.artist.clone()) };

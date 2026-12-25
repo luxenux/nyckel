@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     thread,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// How wide a cover is on the graphics card, in pixels.
@@ -34,7 +34,7 @@ type Key = (String, Size);
 struct Tex { tex: TextureHandle, size: Size, used: u64, bytes: usize, born: f64 }
 struct Done { key: Key, img: Option<ColorImage>, pal: Option<Palette> }
 
-pub struct Covers { ctx: Context, map: HashMap<String, Vec<Tex>>, room: usize, asked: HashSet<Key>, retry_at: HashMap<Key, f64>, pals: HashMap<String, Palette>, jobs: Arc<Mutex<Vec<Key>>>, bell: Sender<()>, rx: Receiver<Done>, frame: u64, now: f64, pub busy: usize }
+pub struct Covers { api: Api, keep: Keep, ctx: Context, map: HashMap<String, Vec<Tex>>, room: usize, asked: HashSet<Key>, retry_at: HashMap<Key, f64>, pals: HashMap<String, Palette>, jobs: Arc<Mutex<Vec<Key>>>, bell: Sender<()>, rx: Receiver<Done>, frame: u64, now: f64, pub busy: usize }
 const DISK_BUDGET: u64 = 128 << 20;
 const MAX_CACHED_COVER: usize = 2 << 20;
 
@@ -51,7 +51,7 @@ impl Covers {
                 ctx.request_repaint();
             }).expect("spawn cover thread");
         }
-        Covers { ctx, map: HashMap::new(), room: 0, asked: HashSet::new(), retry_at: HashMap::new(), pals: HashMap::new(), jobs, bell, rx, frame: 0, now: 0.0, busy: 0 }
+        Covers { api, keep: Keep::default(), ctx, map: HashMap::new(), room: 0, asked: HashSet::new(), retry_at: HashMap::new(), pals: HashMap::new(), jobs, bell, rx, frame: 0, now: 0.0, busy: 0 }
     }
     /// Forgets what is on the graphics card, which goes with the window. The colours stay.
     pub fn let_go(&mut self) { self.map.clear() }
@@ -97,7 +97,26 @@ impl Covers {
         if best.is_none_or(|b| b.2 < want) { self.ask(id, want) }
         best.map(|(t, age, _)| (t, age))
     }
+    /// Sees to it that the cover of what is playing gets onto the disk, where the players and media controls outside the
+    /// window take it from. The window only asks for what it draws, and that is nothing while it is hidden or the screen
+    /// is locked. The picture itself isn't kept: it would wait in memory for a window that may not be back for days.
+    pub fn keep(&mut self, id: &str, have: bool) {
+        if !self.keep.due(id, have, self.frame, Instant::now()) { return } let (api, ctx, key) = (self.api.clone(), self.ctx.clone(), (id.to_owned(), Size::M));
+        let _ = thread::Builder::new().name("cover".into()).spawn(move || if load(&api, &key).is_some() { ctx.request_repaint() });
+    }
     pub fn palette(&mut self, id: &str) -> Option<Palette> { let p = self.pals.get(id).copied(); if p.is_none() { self.ask(id, Size::M) } p }
+}
+
+/// When to get a cover that something outside the window shows.
+#[derive(Default)]
+struct Keep { id: String, frame: u64, at: Option<Instant> }
+impl Keep {
+    /// Asked all the time, with the frame the window drew last. While it draws it most likely gets the cover by itself, so
+    /// it has a moment to do that. After that, once a minute is enough.
+    fn due(&mut self, id: &str, have: bool, frame: u64, now: Instant) -> bool {
+        let draws = std::mem::replace(&mut self.frame, frame) != frame; if self.id != id { id.clone_into(&mut self.id); self.at = None } if have || id.is_empty() { return false }
+        if now < *self.at.get_or_insert(if draws { now + Duration::from_secs(2) } else { now }) { return false } self.at = Some(now + Duration::from_secs(60)); true
+    }
 }
 
 /// How much memory covers may take: several windows full of them, so scrolling back finds them still there.
@@ -262,6 +281,16 @@ mod tests {
         for (px, size) in [(44.0, 96), (96.0, 96), (97.0, 128), (186.0, 192), (387.0, 420), (460.0, 420), (461.0, 520), (900.0, 1000), (4000.0, 1000)] { assert_eq!(Size::fit(px).px(), size, "{px}") }
         for s in Size::STEPS { assert!([Size::S, Size::M, Size::L].contains(&s.source()) && s.source() >= s) }
         assert_eq!([Size(96), Size(128), Size(420), Size(520)].map(|s| s.source().px()), [96, 420, 420, 1000]);
+    }
+    #[test]
+    fn a_cover_comes_even_if_the_window_draws_nothing() {
+        let (mut k, t) = (Keep::default(), Instant::now()); let at = |s| t + Duration::from_secs(s);
+        // The window draws, so it gets the first chance.
+        assert!(!k.due("a", false, 1, at(0)) && !k.due("a", false, 2, at(1)) && k.due("a", false, 3, at(2)));
+        // Hidden: the next song's cover is wanted right away, and once a minute if it doesn't come.
+        assert!(!k.due("a", true, 3, at(3)) && k.due("b", false, 3, at(4)) && !k.due("b", false, 3, at(5)) && !k.due("b", false, 3, at(63)) && k.due("b", false, 3, at(64)));
+        // Nothing to get.
+        assert!(!k.due("c", true, 3, at(65)) && !k.due("", false, 3, at(66)));
     }
     #[test]
     fn the_nearest_size_stands_in_until_the_right_one_is_there() {
