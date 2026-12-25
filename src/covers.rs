@@ -110,6 +110,9 @@ fn spare<K>(mut all: Vec<(u64, usize, K)>, frame: u64, need: usize) -> Vec<K> {
 /// The smallest that is large enough, or else the largest there is.
 fn nearest(have: impl Iterator<Item = Size>, want: Size) -> Option<usize> { have.enumerate().min_by_key(|(_, s)| if *s >= want { (0, s.0) } else { (1, u16::MAX - s.0) }).map(|x| x.0) }
 
+/// The colours of a cover that is on the disk, for something drawn outside the window.
+#[cfg(target_os = "macos")]
+pub fn colours(f: &Path) -> Option<Palette> { let i = square_cover(decode(&fs::read(f).ok()?)?).thumbnail_exact(128, 128).into_rgba8(); Some(Palette::extract(&i, 128, 128)) }
 /// A cover for something drawn outside the window. Waits for the server if it has to.
 pub fn picture(api: &Api, id: &str) -> Option<ColorImage> { if id.is_empty() { return None } load(api, &(id.to_owned(), Size::L)).map(|x| x.0) }
 /// Opens a picture from the server, unless it would take far more memory than a cover should.

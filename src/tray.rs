@@ -1,6 +1,6 @@
 //! Keeps Nyckel within reach while its window is closed: an icon by the clock on Windows and on Linux desktops that have
 //! a place for one, and in the menu bar on a Mac. It also makes sure there is only one Nyckel to find.
-use crate::media::{Ask, Now};
+use crate::{audio::Shared, media::{Ask, Now}};
 use crossbeam_channel::Sender;
 use egui::Context;
 use std::sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}};
@@ -14,9 +14,11 @@ struct Says { line: String, playing: bool, loaded: bool }
 
 pub struct Tray { has: Arc<Has>, icon: Option<sys::Icon>, says: Says }
 impl Tray {
-    pub fn start(ctx: Context, ask: Sender<Ask>, on: bool) -> Tray { let has = Arc::<Has>::default(); let icon = sys::Icon::start(ctx, ask, has.clone()); let t = Tray { has, icon, says: Says { line: "Nyckel".into(), ..Default::default() } }; t.show(on); t }
+    pub fn start(ctx: Context, ask: Sender<Ask>, sh: Arc<Shared>, on: bool) -> Tray { let has = Arc::<Has>::default(); #[cfg(target_os = "macos")] let icon = sys::Icon::start(ctx, ask, sh, has.clone()); #[cfg(not(target_os = "macos"))] let icon = { let _ = sh; sys::Icon::start(ctx, ask, has.clone()) }; let t = Tray { has, icon, says: Says { line: "Nyckel".into(), ..Default::default() } }; t.show(on); t }
     pub fn show(&self, on: bool) { if let Some(i) = &self.icon { i.show(on, &self.says) } }
-    pub fn update(&mut self, n: &Now) {
+    /// On a Mac there is more to see than a menu: `dark` is `None` when that is up to the system, and `wave` is how loud the song is along the way.
+    pub fn update(&mut self, n: &Now, dark: Option<bool>, wave: Option<Arc<Vec<f32>>>) {
+        #[cfg(target_os = "macos")] if let Some(i) = &self.icon { i.plays(n, dark, wave) } #[cfg(not(target_os = "macos"))] let _ = (dark, wave);
         let s = Says { line: if n.uid == 0 { "Nyckel".into() } else if n.artist.is_empty() { n.title.clone() } else { format!("{} by {}", n.title, n.artist) }, playing: n.playing, loaded: n.uid > 0 };
         if s != self.says { self.says = s; if let Some(i) = &self.icon { i.say(&self.says) } }
     }
@@ -30,7 +32,8 @@ impl Tray {
 }
 pub use sys::{already, hide};
 
-/// The menu, in order. `None` is a line between two groups.
+/// The menu, in order, where the system or its desktop draws one. `None` is a line between two groups.
+#[cfg(any(windows, target_os = "linux"))]
 fn menu(s: &Says) -> [Option<(&'static str, Ask, bool)>; 7] { [Some(("Open Nyckel", Ask::Raise, true)), None, Some((if s.playing { "Pause" } else { "Play" }, Ask::Toggle, s.loaded)), Some(("Next", Ask::Next, s.loaded)), Some(("Previous", Ask::Prev, s.loaded)), None, Some(("Quit Nyckel", Ask::Quit, true))] }
 
 #[cfg(windows)]
@@ -186,59 +189,38 @@ mod sys {
 }
 
 /// A Mac keeps a program in the Dock when its window closes, and a click there brings it back. The icon in the menu bar
-/// does so too, and has the same menu as everywhere else.
+/// does so too, by way of the player that opens under it.
 #[cfg(target_os = "macos")]
 mod sys {
     use super::*;
-    use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject, sel};
-    use objc2_app_kit::{NSApplication, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength};
+    use crate::panel::Player;
+    use objc2::{AllocAnyThread, MainThreadMarker, rc::Retained, sel};
+    use objc2_app_kit::{NSApplication, NSEventMask, NSImage, NSStatusBar, NSStatusItem, NSVariableStatusItemLength};
     use objc2_foundation::{NSData, NSSize, NSString};
     use std::cell::RefCell;
 
     pub fn already() -> bool { false }
     pub fn hide() { if let Some(m) = MainThreadMarker::new() { NSApplication::sharedApplication(m).hide(None) } }
 
-    struct Ears { ctx: Context, ask: Sender<Ask> }
-    define_class!(
-        // SAFETY: NSObject asks nothing of its subclasses, and this one has no Drop.
-        #[unsafe(super(NSObject))]
-        #[thread_kind = MainThreadOnly]
-        #[name = "NyckelMenu"]
-        #[ivars = Ears]
-        struct Target;
-
-        impl Target {
-            #[unsafe(method(picked:))]
-            fn picked(&self, x: &NSMenuItem) {
-                let Some(Some((_, a, _))) = super::menu(&Says::default()).into_iter().nth(x.tag() as usize) else { return };
-                // A window of a hidden program can't come to the front by itself.
-                if matches!(a, Ask::Raise) { NSApplication::sharedApplication(self.mtm()).unhide(None) } let e = self.ivars(); let _ = e.ask.send(a); e.ctx.request_repaint()
-            }
-        }
-    );
-    impl Target { fn new(m: MainThreadMarker, e: Ears) -> Retained<Self> { let this = Self::alloc(m).set_ivars(e); unsafe { msg_send![super(this), init] } } }
-
-    pub struct Icon { m: MainThreadMarker, ears: Retained<Target>, menu: Retained<NSMenu>, item: RefCell<Option<Retained<NSStatusItem>>> }
+    pub struct Icon { m: MainThreadMarker, player: Retained<Player>, item: RefCell<Option<Retained<NSStatusItem>>> }
     impl Icon {
         /// The Dock is there whether or not the icon is.
-        pub fn start(ctx: Context, ask: Sender<Ask>, has: Arc<Has>) -> Option<Icon> { let m = MainThreadMarker::new()?; has.can.store(true, Relaxed); has.up.store(true, Relaxed); let menu = NSMenu::new(m); menu.setAutoenablesItems(false); Some(Icon { m, ears: Target::new(m, Ears { ctx, ask }), menu, item: RefCell::default() }) }
+        pub fn start(ctx: Context, ask: Sender<Ask>, sh: Arc<Shared>, has: Arc<Has>) -> Option<Icon> { let m = MainThreadMarker::new()?; has.can.store(true, Relaxed); has.up.store(true, Relaxed); Some(Icon { m, player: Player::new(m, ctx, ask, sh), item: RefCell::default() }) }
         pub fn show(&self, on: bool, s: &Says) {
-            let mut item = self.item.borrow_mut(); if !on { return if let Some(i) = item.take() { NSStatusBar::systemStatusBar().removeStatusItem(&i) } }
+            let mut item = self.item.borrow_mut(); if !on { self.player.icon(None); return if let Some(i) = item.take() { NSStatusBar::systemStatusBar().removeStatusItem(&i) } }
             if item.is_none() {
-                let i = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength); i.setMenu(Some(&self.menu));
-                // Only its shape counts: the system draws it dark or light to go with the menu bar.
-                if let (Some(b), Some(p)) = (i.button(self.m), NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(include_bytes!("../assets/icons/menubar.png")))) { p.setSize(NSSize::new(21.0, 18.0)); p.setTemplate(true); b.setImage(Some(&p)) } *item = Some(i)
+                let i = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+                if let Some(b) = i.button(self.m) {
+                    // Only its shape counts: the system draws it dark or light to go with the menu bar.
+                    if let Some(p) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(include_bytes!("../assets/icons/menubar.png"))) { p.setSize(NSSize::new(21.0, 18.0)); p.setTemplate(true); b.setImage(Some(&p)) }
+                    // SAFETY: `pressed:` takes whatever was pressed, and the player lives as long as the icon does.
+                    unsafe { b.setTarget(Some(&self.player)); b.setAction(Some(sel!(pressed:))) } b.sendActionOn(NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown); self.player.icon(Some(b))
+                } *item = Some(i)
             }
             drop(item); self.say(s)
         }
-        pub fn say(&self, s: &Says) {
-            let item = self.item.borrow(); let Some(i) = &*item else { return }; if let Some(b) = i.button(self.m) { b.setToolTip(Some(&NSString::from_str(&s.line))) } self.menu.removeAllItems();
-            for (n, x) in super::menu(s).into_iter().enumerate() {
-                let Some((name, _, on)) = x else { self.menu.addItem(&NSMenuItem::separatorItem(self.m)); continue };
-                // SAFETY: `picked:` takes a menu item, and the target lives as long as the menu does.
-                let x = unsafe { let x = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(self.m), &NSString::from_str(name), Some(sel!(picked:)), &NSString::from_str("")); x.setTarget(Some(&self.ears)); x }; x.setTag(n as isize); x.setEnabled(on); self.menu.addItem(&x)
-            }
-        }
+        pub fn say(&self, s: &Says) { if let Some(b) = self.item.borrow().as_ref().and_then(|i| i.button(self.m)) { b.setToolTip(Some(&NSString::from_str(&s.line))) } }
+        pub fn plays(&self, n: &Now, dark: Option<bool>, wave: Option<Arc<Vec<f32>>>) { self.player.say(n, dark, wave) }
         pub fn hint(&self) {} pub fn stop(self) { self.show(false, &Says::default()) }
     }
 }
