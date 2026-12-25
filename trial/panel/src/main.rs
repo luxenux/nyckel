@@ -13,7 +13,7 @@ mod media {
 }
 use media::Now; use std::sync::Arc;
 fn main() {
-    let m = objc2::MainThreadMarker::new().unwrap(); let _app = objc2_app_kit::NSApplication::sharedApplication(m); let (tx, _rx) = crossbeam_channel::unbounded(); let p = panel::Player::new(m, egui::Context::default(), tx, Arc::new(audio::Shared(0.0)));
+    let m = objc2::MainThreadMarker::new().unwrap(); let _app = objc2_app_kit::NSApplication::sharedApplication(m); let (tx, _rx) = crossbeam_channel::unbounded(); let p = panel::Player::new(m, egui::Context::default(), tx, Arc::new(audio::Shared(0.0)), false);
     let wave: Arc<Vec<f32>> = Arc::new((0..400).map(|i| { let x = i as f32; (0.30 + 0.25 * (x * 0.031).sin() + 0.22 * (x * 0.21).sin() * (x * 0.013).cos() + 0.15 * (x * 1.7).sin()).clamp(0.05, 1.0) }).collect());
     let song = |art: &str, title: &str, by: &str| Now { uid: 1, title: title.into(), artist: by.into(), art: Some(format!("../covers/{art}.jpg").into()), secs: 226.0, playing: true, next: true, prev: true, ..Default::default() };
     let all: Vec<(&str, Now, Option<Arc<Vec<f32>>>, Option<usize>, f64, bool)> = vec![
