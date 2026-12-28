@@ -1,7 +1,3 @@
-<p align="center"><img src="assets/icons/256.png" width="112" alt=""></p>
-<h1 align="center">Nyckel</h1>
-<p align="center">A music player for the songs on your own server.<br>Written in Rust for Linux, Windows and macOS.</p>
-
 Hi there! Welcome to Nyckel. This is an audio player that utilizes [Navidrome](https://www.navidrome.org), [Jellyfin](https://jellyfin.org) and other servers that speak Subsonic! It's a native program, built in rust! It's incredibly small, stable, smooth, and optimized! Oh, also, the name comes from the *nyckelharpa*. It's a Swedish fiddle played with keys.
 
 ## Supported Systems!
