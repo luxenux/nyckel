@@ -33,6 +33,7 @@ mod rooms;
 mod script;
 mod seat;
 mod sing;
+mod sky;
 mod store;
 mod thrift;
 mod tray;
