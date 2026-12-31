@@ -31,6 +31,7 @@
   <requires><display_length compare="ge">980</display_length></requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.0" date="2026-12-31"><description><p>Listen together: open a room, and your friends hear the same song at the same moment, on your Navidrome or from their own library.</p></description></release>
     <release version="0.6.7" date="2026-12-31"><description><p>Match system follows your desktop between light and dark now, also when it switches by itself.</p></description></release>
     <release version="0.6.6" date="2026-12-25"><description><p>Shows the cover of a new song in your desktop's media controls even while the window is closed. Macs get a player on the lock screen and a new one in the menu bar.</p></description></release>
     <release version="0.6.5" date="2026-12-24"><description><p>Brings media keys and lock screen controls to Windows and Mac. Nothing changes on Linux, which had them already.</p></description></release>
