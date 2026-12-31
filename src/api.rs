@@ -3,7 +3,7 @@
 use crate::{choose, jellyfin, lyrics::{self, Lyrics}, script, store::{self, Server}};
 use md5::{Digest, Md5};
 use serde_json::{Value, json};
-use std::{io::Write, net::{Ipv4Addr, Ipv6Addr}, path::PathBuf, sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}}, time::Duration};
+use std::{io::Write, net::{Ipv4Addr, Ipv6Addr}, path::PathBuf, sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}}, time::{Duration, Instant}};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Kind { #[default] Subsonic, Jellyfin }
@@ -27,6 +27,8 @@ pub struct Station { pub id: String, pub name: String, pub url: String }
 /// A song and what the server knows about its plays: how many ever, when the last one was, and when the song came. `by` is its first artist alone.
 #[derive(Clone, Debug, Default)]
 pub struct Count { pub song: Arc<Song>, pub by: String, pub year: u32, pub plays: u32, pub last: String, pub added: String }
+/// What someone on the server plays: who, whether it is "playing" or "paused", where it is, and how fast it goes.
+pub struct Entry { pub song: Arc<Song>, pub user: String, pub state: String, pub pos: f64, pub rate: f64 }
 /// What a search found. `more` says for which of songs, albums and artists the server has further ones.
 #[derive(Clone, Debug, Default)]
 pub struct Found { pub artists: Vec<Artist>, pub albums: Vec<Arc<Album>>, pub songs: Vec<Arc<Song>>, pub more: [bool; 3] }
@@ -236,6 +238,20 @@ impl Api {
     pub fn delete_station(&self, id: &str) -> R<()> { self.get("deleteInternetRadioStation", &format!("&id={}", enc(id))).map(drop) }
 
     // ---- playing --------------------------------------------------------------------------------------------
+    /// Whether the server passes on where a song is, and not only which one plays.
+    pub fn passes_on(&self) -> bool { !self.jf() && self.get("getOpenSubsonicExtensions", "").is_ok_and(|v| list(&v, "openSubsonicExtensions").any(|x| x["name"] == "playbackReport")) }
+    /// Tells the server where a song is. Every `seat` has one of its own, and none of this counts as a play.
+    pub fn tell(&self, seat: &str, id: &str, pos: f64, state: &str, rate: f64) -> R<()> {
+        let u = self.url("reportPlayback", &format!("&mediaId={}&mediaType=song&positionMs={}&state={state}&playbackRate={rate}&ignoreScrobble=true", enc(id), (pos * 1000.0).round().max(0.0) as u64)); self.read(self.send("GET", &u, &[("X-ND-Client-Unique-Id", seat)], None)).map(drop)
+    }
+    /// What everyone on the server plays, and when it was asked and answered.
+    pub fn on_now(&self) -> R<(Vec<Entry>, Instant, Instant)> {
+        let u = self.url("getNowPlaying", ""); let sent = Instant::now(); let r = self.open(&u); let got = Instant::now();
+        // The server rounds down to whole thousandths.
+        Ok((list(&self.read(r)?["nowPlaying"], "entry").map(|v| Entry { song: song(v), user: s(v, "username"), state: s(v, "state"), pos: v["positionMs"].as_f64().unwrap_or(0.0) / 1000.0 + 0.0005, rate: v["playbackRate"].as_f64().unwrap_or(1.0) }).collect(), sent, got))
+    }
+    /// The same account over connections of its own, so nothing else is in the way.
+    pub fn afresh(&self) -> Api { Api::new(self.server.clone(), self.device.clone(), self.kbps.clone()) }
     pub fn playing(&self, id: &str) -> R<()> { if self.jf() { return jellyfin::report(self, "", id, 0.0, false) } self.get("scrobble", &format!("&id={}&submission=false", enc(id))).map(drop) }
     pub fn played(&self, id: &str) -> R<()> { if self.jf() { return Ok(()) } self.get("scrobble", &format!("&id={}&submission=true", enc(id))).map(drop) }
     pub fn progress(&self, id: &str, at: f32, paused: bool) -> R<()> { if self.jf() { return jellyfin::report(self, "/Progress", id, at, paused) } Ok(()) }

@@ -32,6 +32,9 @@ md-5 = "0.11"
 sha2 = "0.11"
 crossbeam-channel = "0.5"
 yaml-rust2 = { version = "0.13", default-features = false }
+# Lets two copies of Nyckel talk to each other from behind their routers, for listening together without a server in common.
+iroh = { version = "1.7.0", default-features = false, features = ["tls-ring", "portmapper", "fast-apple-datapath", "platform-verifier"] }
+tokio = { version = "1", default-features = false, features = ["macros", "rt", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 # What the clock on the wall says, and giving memory back. Everything here already uses it.
@@ -81,6 +84,80 @@ opt-level = 3
 lto = "thin"
 codegen-units = 4
 strip = true
+
+# What two copies say to each other is short, so this part is made small instead of fast.
+[profile.release.package.curve25519-dalek]
+opt-level = "z"
+[profile.release.package.h2]
+opt-level = "z"
+[profile.release.package.hyper]
+opt-level = "z"
+[profile.release.package.hyper-rustls]
+opt-level = "z"
+[profile.release.package.hyper-util]
+opt-level = "z"
+[profile.release.package.igd-next]
+opt-level = "z"
+[profile.release.package.iroh]
+opt-level = "z"
+[profile.release.package.iroh-base]
+opt-level = "z"
+[profile.release.package.iroh-dns]
+opt-level = "z"
+[profile.release.package.iroh-relay]
+opt-level = "z"
+[profile.release.package.n0-dns-resolver]
+opt-level = "z"
+[profile.release.package.n0-future]
+opt-level = "z"
+[profile.release.package.n0-watcher]
+opt-level = "z"
+[profile.release.package.netdev]
+opt-level = "z"
+[profile.release.package.netlink-packet-core]
+opt-level = "z"
+[profile.release.package.netlink-packet-route]
+opt-level = "z"
+[profile.release.package.netlink-proto]
+opt-level = "z"
+[profile.release.package.netlink-sys]
+opt-level = "z"
+[profile.release.package.netwatch]
+opt-level = "z"
+[profile.release.package.noq]
+opt-level = "z"
+[profile.release.package.noq-proto]
+opt-level = "z"
+[profile.release.package.noq-udp]
+opt-level = "z"
+[profile.release.package.papaya]
+opt-level = "z"
+[profile.release.package.portmapper]
+opt-level = "z"
+[profile.release.package.reqwest]
+opt-level = "z"
+[profile.release.package.rustls]
+opt-level = "z"
+[profile.release.package.rustls-webpki]
+opt-level = "z"
+[profile.release.package.simple-dns]
+opt-level = "z"
+[profile.release.package.tokio]
+opt-level = "z"
+[profile.release.package.tokio-rustls]
+opt-level = "z"
+[profile.release.package.tokio-util]
+opt-level = "z"
+[profile.release.package.tokio-websockets]
+opt-level = "z"
+[profile.release.package.tower]
+opt-level = "z"
+[profile.release.package.tower-http]
+opt-level = "z"
+[profile.release.package.url]
+opt-level = "z"
+[profile.release.package.xmltree]
+opt-level = "z"
 
 [profile.dev]
 opt-level = 1

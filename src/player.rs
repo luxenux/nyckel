@@ -101,6 +101,7 @@ impl App {
         // Everything that isn't a transport control sits top right.
         let words = self.words_now(); let mut bx = right - 24.0; let more = self.key(ui, &p, "stage", "More", pos2(bx, 52.0), 48.0, ic::DOTS_THREE, 22.0, 1.0, None, live && !radio); if more.click { self.open_menu(pos2(bx - 238.0, 84.0), Thing::Song { song: song.clone(), list: None, queue: None }) } bx -= 60.0;
         if self.key(ui, &p, "stage", "Sleep timer", pos2(bx, 52.0), 48.0, ic::TIMER, 20.0, 1.0, Some(self.sleep.is_some()), live).click { self.open_menu(pos2(bx - 238.0, 84.0), Thing::Sleep) } bx -= 60.0;
+        if self.key(ui, &p, "stage", "Listen together", pos2(bx, 52.0), 48.0, ic::USERS_THREE, 20.0, 1.0, Some(self.with.on()), live).click { self.open_together() } bx -= 60.0;
         if !radio { if self.key(ui, &p, "stage", "Lyrics", pos2(bx, 52.0), 48.0, ic::MICROPHONE_STAGE, 20.0, 1.0, Some(self.sing), live).click { self.sing = !self.sing; self.sing_free = None } bx -= 60.0; if words.as_ref().is_some_and(|l| l.glossed()) { if self.key(ui, &p, "stage", "Translation", pos2(bx, 52.0), 48.0, ic::TRANSLATE, 20.0, 1.0, Some(self.cfg.gloss), live).click { self.cfg.gloss = !self.cfg.gloss; self.cfg.save() } bx -= 60.0 } }
 
         // Beside the cover: the title, and what follows from it.

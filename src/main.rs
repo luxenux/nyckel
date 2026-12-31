@@ -2,6 +2,8 @@
 mod api;
 mod app;
 mod audio;
+mod bend;
+mod card;
 mod bring;
 #[cfg(feature = "capture")]
 mod capture;
@@ -9,6 +11,7 @@ mod choose;
 mod color;
 mod covers;
 mod diary;
+mod direct;
 mod discord;
 mod dj;
 mod eq;
@@ -36,6 +39,7 @@ mod sing;
 mod sky;
 mod store;
 mod thrift;
+mod together;
 mod tray;
 mod update;
 mod welcome;

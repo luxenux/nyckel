@@ -40,7 +40,7 @@ impl Dj { /// Whether nothing has played yet.
     pub fn fresh(&self) -> bool { self.past.is_empty() } }
 impl App {
     /// Whether the DJ takes over once the queue is through.
-    fn dj_on(&self) -> bool { self.cfg.dj && self.repeat == Repeat::Off && !self.live() }
+    fn dj_on(&self) -> bool { self.cfg.dj && self.with.along().is_none() && self.repeat == Repeat::Off && !self.live() }
     /// Looks for more songs, once for every song the queue ends with.
     pub fn dj_ask(&mut self) {
         let Some(q) = self.queue.get(self.qi).filter(|_| self.dj_on()) else { return }; if self.dj.busy || self.dj.asked == q.uid { return } self.dj.asked = q.uid; self.dj.busy = true;
@@ -75,7 +75,7 @@ impl App {
     }
     /// A song that didn't come. If Nyckel had moved on to it by itself, it moves on once more.
     pub fn failed(&mut self, why: String) {
-        let Some(s) = self.song() else { return }; if !(self.dj.rolling && self.outside(&s)) { self.playing = false; self.cued = Some(self.at()); return self.note(why) }
+        let Some(s) = self.song() else { return }; if self.ran_dry(true) { return self.note(why) } if !(self.dj.rolling && self.outside(&s)) { self.playing = false; self.cued = Some(self.at()); return self.note(why) }
         self.queue[self.qi].picked = false; self.note(format!("I had to skip \"{}\". {why}", s.title)); match self.next_index(false) { Some(i) => { self.start(i); self.dj.rolling = true } None => self.run_out() }
     }
 }

@@ -1,10 +1,10 @@
 //! Genres, radio and settings.
-use crate::{api::Station, app::*, color::alpha, discord::{self, Link}, eq, motion::*, overlay::{Dialog, Thing}, store::{Level, Tone}, update::{State, VERSION}, widgets::*};
+use crate::{together::{LATE, late, snap}, api::Station, app::*, color::alpha, discord::{self, Link}, eq, motion::*, overlay::{Dialog, Thing}, store::{Level, Tone}, update::{State, VERSION}, widgets::*};
 use egui::*;
 
 /// The keyboard, as shown in settings.
-macro_rules! keys { ($c:literal) => { [("Space", "Play or pause"), (concat!($c, " and left or right"), "Previous or next song"), ("Left or right", "Back or forward 5 seconds"), (concat!($c, " and up or down"), "Volume"), ("F", "Player view"), ("W", "Lyrics"), ("Q", "Queue"), ("L", "Add to favourites"), ("S", "Shuffle"), ("R", "Repeat"), ("M", "Mute"), (concat!($c, " K"), "Search")] } }
-const KEYS: [(&str, &str); 12] = if cfg!(target_os = "macos") { keys!("Cmd") } else { keys!("Ctrl") };
+macro_rules! keys { ($c:literal) => { [("Space", "Play or pause"), (concat!($c, " and left or right"), "Previous or next song"), ("Left or right", "Back or forward 5 seconds"), (concat!($c, " and up or down"), "Volume"), ("F", "Player view"), ("W", "Lyrics"), ("Q", "Queue"), ("L", "Add to favourites"), ("S", "Shuffle"), ("R", "Repeat"), ("M", "Mute"), (concat!($c, " K"), "Search"), ("T", "Listen together"), (concat!($c, " comma"), "Settings")] } }
+const KEYS: [(&str, &str); 14] = if cfg!(target_os = "macos") { keys!("Cmd") } else { keys!("Ctrl") };
 
 impl App {
     /// A page's name in large type, with a count beside it.
@@ -78,6 +78,10 @@ impl App {
         let r = self.setting(ui, v, &mut y, "Look up lyrics online", "Finds the words when your server doesn't have them, so you can sing along. lrclib.net sees the artist, title, album and length of the songs you play.", x1); if self.toggle_at(ui, v, "Look up lyrics online", r, self.cfg.online) { let on = !self.cfg.online; self.go_online(on) }
         let r = self.setting(ui, v, &mut y, "Translations", "Shows a translation or pronunciation under each line when the lyrics come with one.", x1); if self.toggle_at(ui, v, "Translations", r, self.cfg.gloss) { self.cfg.gloss = !self.cfg.gloss; self.cfg.save() }
         let r = self.setting(ui, v, &mut y, "Timing", "Wireless speakers play a little late. If the words run ahead of the music, move the slider left until it feels right.", x1); let n = self.cfg.nudge; let said = if n.abs() < 0.03 { "In time".to_owned() } else { format!("{:.2} seconds {}", n.abs(), if n > 0.0 { "earlier" } else { "later" }) }; if let Some(k) = self.slide_at(ui, v, "Lyrics timing", &said, r, n / 2.0 + 0.5) { self.cfg.nudge = ((k - 0.5) * 2.0 / 0.05).round() * 0.05 }
+
+        self.section(ui, v, &mut y, "Listening together");
+        let r = self.setting(ui, v, &mut y, "Direct connections", "People on your Navidrome need nothing else to listen along with you. This lets in those who aren't on it, if they have your invitation and the songs. You both see each other's internet address, and the public servers of iroh.computer help you find each other. They can't read what is said, and no music goes that way.", x1); if self.toggle_at(ui, v, "Direct connections", r, self.cfg.direct) { self.cfg.direct = !self.cfg.direct; self.cfg.save() }
+        let r = self.setting(ui, v, &mut y, "Speaker delay", LATE, x1); if let Some(k) = self.slide_at(ui, v, "Speaker delay", &late(self.cfg.lag), r, self.cfg.lag + 0.5) { self.cfg.lag = snap(k) }
 
         if discord::known() {
             self.section(ui, v, &mut y, "Discord"); let name = "Show what you're playing";

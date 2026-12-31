@@ -15,24 +15,24 @@ enum Act { Play, Shuffle, Next, Last, Collect, Love, Similar, Keep, Save, Album,
 /// `back` is where keyboard focus returns when the menu closes.
 pub struct Menu { pub at: Pos2, pub what: Thing, pub since: f64, back: Option<Id>, fresh: bool }
 
-pub enum Dialog { New(Vec<String>, String), Rename(Playlist), Drop(Playlist), Pick(Vec<String>, String), Station(Station), DropStation(Station), Leave(usize), Forget, History(i32, bool), WhatsNew }
-pub struct Sheet { what: Dialog, since: f64, a: String, b: String, error: Option<String>, fresh: bool, scroll: Scroll, back: Option<Id> }
+pub enum Dialog { New(Vec<String>, String), Rename(Playlist), Drop(Playlist), Pick(Vec<String>, String), Station(Station), DropStation(Station), Leave(usize), Forget, History(i32, bool), WhatsNew, Together }
+pub struct Sheet { what: Dialog, pub since: f64, pub a: String, b: String, pub error: Option<String>, pub fresh: bool, scroll: Scroll, pub back: Option<Id> }
 
 fn songs_of(a: &Api, w: &Thing) -> Result<Vec<Arc<Song>>, String> { match w { Thing::Song { song, .. } => Ok(vec![song.clone()]), Thing::Album(x) => a.album_songs(&x.id), Thing::List(l) if l.id == STARRED => a.starred(), Thing::List(l) => a.playlist_songs(&l.id), Thing::Genre(g) => a.all_genre_songs(&g.name), _ => Ok(vec![]) } }
 
 impl App {
     // ---- dock ----------------------------------------------------------------------------------
     pub fn dock_ui(&mut self, ui: &mut Ui, st: f32) {
-        let mut items = vec![(ic::MAGNIFYING_GLASS, "Search", None)]; items.extend(self.places().into_iter().map(|(g, l, p)| (g, l, Some(p)))); items.push((ic::SLIDERS_HORIZONTAL, "Settings", Some(Page::Settings))); let last = items.len() - 1; let th = self.th; let cell = 52.0; let h = cell * items.len() as f32 + 44.0; let slide = self.m.from(Id::unique("dock"), 1.0, 0.0, FLOW) + st;
-        let floor = self.win.bottom() - if self.song().is_some() { 122.0 } else { 20.0 }; let r = Rect::from_center_size(pos2(self.win.left() + 56.0 - slide * 120.0, self.win.center().y.min(floor - h * 0.5)), vec2(64.0, h)); if slide > 0.98 { return } let p = self.layer(ui, 1.0); mould(&p, &th, r, 32.0, 1.0, 9.0); block(ui, "dock", r); let live = !self.stage && !self.covered();
+        let mut items = vec![(ic::MAGNIFYING_GLASS, "Search", None)]; items.extend(self.places().into_iter().map(|(g, l, p)| (g, l, Some(p)))); items.push((ic::USERS_THREE, "Listen together", None)); items.push((ic::SLIDERS_HORIZONTAL, "Settings", Some(Page::Settings))); let last = items.len() - 1; let th = self.th; let floor = self.win.bottom() - if self.song().is_some() { 122.0 } else { 20.0 }; let cell = ((floor - 54.0) / items.len() as f32).clamp(40.0, 52.0); let h = cell * items.len() as f32 + 44.0; let slide = self.m.from(Id::unique("dock"), 1.0, 0.0, FLOW) + st;
+        let r = Rect::from_center_size(pos2(self.win.left() + 56.0 - slide * 120.0, self.win.center().y.min(floor - h * 0.5)), vec2(64.0, h)); if slide > 0.98 { return } let p = self.layer(ui, 1.0); mould(&p, &th, r, 32.0, 1.0, 9.0); block(ui, "dock", r); let live = !self.stage && !self.covered();
         let y = |i: usize| r.top() + 8.0 + cell * i as f32 + if i > 0 { 14.0 } else { 0.0 } + if i == last { 14.0 } else { 0.0 }; let root = self.stack.first().cloned().unwrap_or(Page::Home); let sel = items.iter().position(|x| x.2.as_ref() == Some(&root)).unwrap_or(1);
         for q in [y(1) - 7.0, y(last) - 7.0] { score(&p, &th, r.left() + 20.0..=r.right() - 20.0, q) }
         // The current page is a well that slides along the bar, stretching as it goes.
-        let (a, b) = stretch(&mut self.m, Id::unique("blob"), y(sel) + 3.0 - r.top(), y(sel) + 49.0 - r.top()); let squash = ((b - a - 46.0) / 60.0).clamp(0.0, 1.0); mould(&p, &th, Rect::from_min_max(pos2(r.left() + 9.0 + 5.0 * squash, r.top() + a), pos2(r.right() - 9.0 - 5.0 * squash, r.top() + b)), 23.0, -1.0, 4.5);
-        for (i, (g, l, to)) in items.into_iter().enumerate() { let c = pos2(r.center().x, y(i) + 26.0); let id = Id::unique(("dock", l)); let h = hit(ui, id, Rect::from_center_size(c, vec2(56.0, cell)), live); if i == sel { tag_on(ui, id, Role::Button, l, true) } else { tag(ui, id, Role::Button, l) } let o = self.m.flag(id, h.over || h.focus, SNAP); let q = self.m.flag(id.with("d"), h.down, SNAP); let on = self.m.flag(id.with("s"), i == sel, SNAP); let size = 22.0 * (1.0 + 0.10 * o - 0.12 * q);
+        let (a, b) = stretch(&mut self.m, Id::unique("blob"), y(sel) + cell * 0.5 - 23.0 - r.top(), y(sel) + cell * 0.5 + 23.0 - r.top()); let squash = ((b - a - 46.0) / 60.0).clamp(0.0, 1.0); mould(&p, &th, Rect::from_min_max(pos2(r.left() + 9.0 + 5.0 * squash, r.top() + a), pos2(r.right() - 9.0 - 5.0 * squash, r.top() + b)), 23.0, -1.0, 4.5);
+        for (i, (g, l, to)) in items.into_iter().enumerate() { let c = pos2(r.center().x, y(i) + cell * 0.5); let id = Id::unique(("dock", l)); let h = hit(ui, id, Rect::from_center_size(c, vec2(56.0, cell)), live); if i == sel { tag_on(ui, id, Role::Button, l, true) } else { tag(ui, id, Role::Button, l) } let o = self.m.flag(id, h.over || h.focus, SNAP); let q = self.m.flag(id.with("d"), h.down, SNAP); let on = self.m.flag(id.with("s"), i == sel || i == last - 1 && self.with.on(), SNAP); let size = 22.0 * (1.0 + 0.10 * o - 0.12 * q);
             if on > 0.5 { icon_fill(&p, c, g, size, th.mark) } else { icon(&p, c, g, size, lerp(th.text2, th.text, o)) } if h.focus { ring(&p, &th, Rect::from_center_size(c, Vec2::splat(44.0)), 22.0) }
             if o > 0.02 && st < 0.1 { let t = layout(&p, l, 14.0, 540.0, th.text, 200.0, 1); let b = Rect::from_min_size(pos2(r.right() + 8.0 + 8.0 * o, c.y - 18.0), vec2(t.size().x + 32.0, 36.0)); let mut q = p.clone(); q.multiply_opacity(o.min(1.0)); sheet(&q, &th, b, 18.0, 7.0); q.galley(b.center() - t.size() * 0.5, t, th.text); }
-            if h.click { match to { None => self.open_search(), Some(p) => self.root(p) } } }
+            if h.click { match to { None if i > 0 => self.open_together(), None => self.open_search(), Some(p) => self.root(p) } } }
     }
 
     pub fn shade(&self, ui: &Ui, a: f32) { ui.painter().with_clip_rect(self.win).rect_filled(self.win, 0.0, alpha(self.th.shade, mix(0.46, 0.58, self.th.dark) * a)); }
@@ -97,7 +97,7 @@ impl App {
     pub fn open_sheet(&mut self, what: Dialog, a: String, b: String) { let back = self.ctx.memory(|m| m.focused()); self.sheet = Some(Sheet { what, since: self.now, a, b, error: None, fresh: true, scroll: Scroll::default(), back }) }
     pub fn close_sheet(&mut self) -> bool { let Some(s) = self.sheet.take() else { return false }; if let Some(id) = s.back { self.ctx.memory_mut(|x| x.request_focus(id)) } true }
     pub fn sheet_ui(&mut self, ui: &mut Ui) {
-        let Some(mut s) = self.sheet.take() else { return }; let th = self.th; let e = if self.m.reduce { 1.0 } else { ease_out((self.now - s.since) as f32 / 0.30) }; if e < 1.0 { self.m.moving = true } self.shade(ui, e); let live = self.menu.is_none(); let away = block(ui, "sheet-bg", self.win); let p = self.layer(ui, e);
+        let Some(mut s) = self.sheet.take() else { return }; if matches!(s.what, Dialog::Together) { return self.together_ui(ui, s) } let th = self.th; let e = if self.m.reduce { 1.0 } else { ease_out((self.now - s.since) as f32 / 0.30) }; if e < 1.0 { self.m.moving = true } self.shade(ui, e); let live = self.menu.is_none(); let away = block(ui, "sheet-bg", self.win); let p = self.layer(ui, e);
         let whats_new = matches!(s.what, Dialog::WhatsNew);
         let w = if whats_new { 620.0_f32.min(self.win.width() - 48.0).max(240.0) } else { 500.0 };
         let (title, note, main) = match &s.what {
@@ -107,7 +107,7 @@ impl App {
             Dialog::Leave(i) => { let x = self.cfg.servers.get(*i); (format!("Sign out of {}?", x.map_or("this server", |x| x.host())), "I'll forget the account and the listening notes on this computer. Your music and playlists stay safe on the server.".into(), "Sign out") }
             Dialog::Forget => ("Delete your listening notes?".into(), "I can't bring them back afterwards. Your server keeps its own play counts.".into(), "Delete"),
             Dialog::History(_, here) => ("Use my full history".into(), if *here { "Navidrome shows every play only after a full sign-in. I use your password for that once and don't keep it." } else { "It isn't at the address I use. If another program sits in between, type Navidrome's own address. I use your password once and don't keep it." }.into(), "Read it"),
-            Dialog::WhatsNew => (format!("What's new in Nyckel {VERSION}"), String::new(), "Learn more"),
+            Dialog::WhatsNew => (format!("What's new in Nyckel {VERSION}"), String::new(), "Learn more"), Dialog::Together => return,
         };
         let fields: Vec<(&str, &str)> = match &s.what { Dialog::New(..) | Dialog::Rename(_) => vec![("Name", "")], Dialog::Station(_) => vec![("Name", ""), ("Stream address", "https://")], Dialog::History(..) => vec![("Navidrome's address", "music.example.com"), ("Password", "")], _ => vec![] }; let secret = matches!(s.what, Dialog::History(..)); let picks: Vec<Playlist> = if let Dialog::Pick(..) = &s.what { self.lib.playlists.iter().filter(|l| !l.locked).cloned().collect() } else { vec![] }; let pick = matches!(s.what, Dialog::Pick(..));
         let notes: Vec<_> = if whats_new {
@@ -175,7 +175,7 @@ impl App {
             Dialog::History(..) if a.is_empty() => return Err("I need the address first.".into()), Dialog::History(..) if s.b.is_empty() => return Err("I need your password first.".into()),
             Dialog::History(year, _) => self.read_history(*year, a, s.b.clone()),
             Dialog::Forget => { crate::diary::erase(None); self.date(); self.note("All gone. A clean slate") }
-            Dialog::Leave(i) => self.sign_out(*i), Dialog::Pick(..) => {}
+            Dialog::Leave(i) => self.sign_out(*i), Dialog::Pick(..) | Dialog::Together => {}
             Dialog::WhatsNew => crate::update::browse(&crate::update::page(Some(VERSION))),
         } Ok(())
     }
