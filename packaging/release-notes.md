@@ -2,10 +2,10 @@ Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers.
 
 ## What's new
 
-- Lock your Mac while music plays, and I'm there now! A little player with the cover, the song and all the buttons sits right on the lock screen, so you can pause or skip without your password. It needs macOS 14 or later, and Settings has a switch for it.
-- I told you last time that your song would show up on a Mac's lock screen. It didn't, because macOS doesn't show music there by itself. Sorry about that! Now I bring my own player. Apple has no official way to do this, so a future macOS could take it away again. The rest of me would keep working.
-- My icon in the menu bar on a Mac opens a proper player too, in the colours of the song that's playing. The plain old menu is gone.
-- When a new song starts while my window is closed, its cover comes along now, wherever your system shows what's playing. That one is for Windows and Linux as well :)
+- On Linux, "Match system" really matches your system now! It always gave you the dark look before, whatever your desktop said. Sorry about that!
+- If your desktop goes dark in the evening and light in the morning by itself, I go along with it, also while I'm open.
+- Never told your desktop which one you like? Then I'm light now, like your other apps. You can still pick Dark in Settings.
+- On Windows or Mac? Nothing changes for you this time :)
 
 ## Installation
 
