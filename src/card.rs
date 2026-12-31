@@ -2,11 +2,18 @@
 //! That is a few hundredths of a second, differs from one computer to the next, and is more for wireless headphones.
 //! Two people who listen together would hear it.
 use rodio::{ChannelCount, SampleRate, Source, cpal::{self, BufferSize, FromSample, SizedSample, StreamConfig, traits::{DeviceTrait, HostTrait, StreamTrait}}, mixer::Mixer};
-use std::{cell::Cell, sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}}, time::Duration};
+use std::{cell::Cell, sync::{Arc, atomic::{AtomicU32, Ordering::Relaxed}}, time::{Duration, Instant}};
 
 thread_local! { static LATE: Cell<Duration> = const { Cell::new(Duration::ZERO) }; }
 /// How long it takes until what the sound card is asking for right now can be heard. Only its own thread knows.
 pub fn late() -> Duration { LATE.get() }
+/// When the sound card asked for more. Tests have no sound card, and what stands in for one may wake up late on a busy
+/// computer. It says when it should have asked, like a real one, which knows when its sound will be heard.
+pub fn asked() -> Instant { #[cfg(test)] if let Some(t) = DUE.get() { return t } Instant::now() }
+#[cfg(test)]
+thread_local! { static DUE: Cell<Option<Instant>> = const { Cell::new(None) }; }
+#[cfg(test)]
+pub fn due(t: Instant) { DUE.set(Some(t)) }
 /// Nothing sensible takes longer than this.
 const MOST: Duration = Duration::from_secs(3);
 

@@ -28,9 +28,9 @@ const RING: usize = 4096;
 /// Enough data to start playing without waiting for the whole file.
 const HEAD: u64 = 384 << 10;
 
-pub struct Shared { pos: AtomicU32, pub buffering: AtomicBool, ring: Vec<AtomicU32>, head: AtomicUsize, rate: AtomicU32, pub clock: AtomicU32, load: Mutex<Option<(String, Arc<Spool>)>>, line: Mutex<Option<Aim>>, off: AtomicU32, pub lag: AtomicU32, late: Arc<AtomicU32> }
+pub struct Shared { pos: AtomicU32, pub buffering: AtomicBool, ring: Vec<AtomicU32>, head: AtomicUsize, rate: AtomicU32, pub clock: AtomicU32, load: Mutex<Option<(String, Arc<Spool>)>>, line: Mutex<Option<Aim>>, off: AtomicU32, pub lag: AtomicU32, late: Arc<AtomicU32>, #[cfg(test)] card: Mutex<Option<(Instant, f64)>> }
 impl Shared {
-    pub fn new() -> Arc<Shared> { Arc::new(Shared { pos: 0.into(), buffering: false.into(), ring: (0..RING).map(|_| AtomicU32::new(0)).collect(), head: 0.into(), rate: 44100.into(), clock: 0.into(), load: Mutex::default(), line: Mutex::default(), off: f32::NAN.to_bits().into(), lag: 0.into(), late: Arc::default() }) }
+    pub fn new() -> Arc<Shared> { Arc::new(Shared { pos: 0.into(), buffering: false.into(), ring: (0..RING).map(|_| AtomicU32::new(0)).collect(), head: 0.into(), rate: 44100.into(), clock: 0.into(), load: Mutex::default(), line: Mutex::default(), off: f32::NAN.to_bits().into(), lag: 0.into(), late: Arc::default(), #[cfg(test)] card: Mutex::default() }) }
     /// Where the next play will begin, while nothing is loaded.
     pub fn park(&self, at: f32) { self.pos.store(at.to_bits(), Relaxed) }
     pub fn pos(&self) -> f32 { f32::from_bits(self.pos.load(Relaxed)) }
@@ -515,6 +515,7 @@ fn dummy(sh: Arc<Shared>) -> Mixer {
         let mut t = f32::from_bits(sh.clock.load(Relaxed));
         loop {
             let c = f32::from_bits(sh.clock.load(Relaxed));
+            #[cfg(test)] if let Some((t0, fast)) = *sh.card.lock().unwrap() { crate::card::due(t0 + Duration::from_secs_f64(t as f64 / fast)) }
             for _ in 0..((c - t).clamp(0.0, 1.0) * 88200.0) as usize & !1 { src.next(); }
             t = c;
             thread::sleep(Duration::from_millis(4));
@@ -736,7 +737,7 @@ mod tests {
         (Api::new(crate::store::Server { base, ..Default::default() }, "test".into(), Arc::default()), Arc::new(Song { id: "long".into(), suffix: "wav".into(), secs: 300.0, ..Default::default() }))
     }
     /// A sound card that runs `fast` times as fast as it should.
-    fn card(sh: &Arc<Shared>, fast: f64) { let sh = sh.clone(); let t = Instant::now(); thread::spawn(move || loop { sh.clock.store(((t.elapsed().as_secs_f64() * fast) as f32).to_bits(), Relaxed); thread::sleep(Duration::from_millis(4)) }); }
+    fn card(sh: &Arc<Shared>, fast: f64) { let sh = sh.clone(); let t = Instant::now(); *sh.card.lock().unwrap() = Some((t, fast)); thread::spawn(move || loop { sh.clock.store(((t.elapsed().as_secs_f64() * fast) as f32).to_bits(), Relaxed); thread::sleep(Duration::from_millis(4)) }); }
 
     /// Someone joins in the middle, on a computer whose sound card runs a little fast, and stays level from then on, also
     /// when the other one jumps.

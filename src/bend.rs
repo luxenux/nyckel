@@ -77,7 +77,7 @@ impl<S: Source<Item = f32>> Bend<S> {
     }
     /// Notes when the sound card asked for more, and where that found the song.
     fn note(&mut self) {
-        let now = Instant::now(); let q = self.all as f64 / self.rate as f64; let song = self.begun + (self.gone as f64 + self.phase) / self.rate as f64; let slid = (self.gone as f64 + self.phase - self.sent as f64) / self.rate as f64;
+        let now = crate::card::asked(); let q = self.all as f64 / self.rate as f64; let song = self.begun + (self.gone as f64 + self.phase) / self.rate as f64; let slid = (self.gone as f64 + self.phase - self.sent as f64) / self.rate as f64;
         let gap = self.seen.map_or(Duration::MAX, |t| now - t); self.seen = Some(now);
         // The audio thread never waits for anyone.
         let Ok(mut s) = self.pace.spot.try_lock() else { return }; s.slip = song - q; s.slid = slid; if gap < Duration::from_micros(500) { return }
@@ -153,9 +153,9 @@ mod tests {
     }
     #[test]
     fn it_knows_where_the_song_is() {
-        // A sound card that asks for 40 ms at a time, not quite evenly.
+        // A sound card that asks for 40 ms at a time, not quite evenly, and once far too late.
         let pace = Arc::<Pace>::default(); let mut b = Bend::new(song(480_000, noise), pace.clone()); let t0 = Instant::now(); let mut worst = 0.0f64;
-        for i in 0..40u64 { let due = t0 + Duration::from_millis(i * 40 + [0, 2, 1][i as usize % 3]); std::thread::sleep(due.saturating_duration_since(Instant::now())); for _ in 0..1920 * 2 { b.next(); } if i == 12 { assert!(b.try_seek(Duration::from_secs(3)).is_ok()) } if i > 14 { let now = Instant::now(); let want = 3.0 + since(now, t0) - 13.0 * 0.04; worst = worst.max((pace.at(now).unwrap() - want).abs()) } }
+        for i in 0..40u64 { let now = t0 + Duration::from_millis(i * 40 + if i == 30 { 35 } else { [0, 2, 1][i as usize % 3] }); crate::card::due(now); for _ in 0..1920 * 2 { b.next(); } if i == 12 { assert!(b.try_seek(Duration::from_secs(3)).is_ok()) } if i > 14 { let want = 3.0 + since(now, t0) - 13.0 * 0.04; worst = worst.max((pace.at(now).unwrap() - want).abs()) } }
         assert!(worst < 0.006, "{worst}");
     }
 }
