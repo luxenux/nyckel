@@ -276,7 +276,7 @@ jobs:
           Away $p; $t = [Diagnostics.Stopwatch]::StartNew(); [void][Win.Dow]::PostMessage([Win.Dow]::FindWindow('NyckelTray', [IntPtr]::Zero), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); if (!$p.WaitForExit(10000)) { throw 'did not quit' }; "quit after $($t.ElapsedMilliseconds) ms"; Start-Sleep 1
 
           # It updates itself while it is open, and stays open.
-          $hub = Start-Process python -ArgumentList 'next\pretend-release.py', '99.0.0', 'next' -PassThru -WindowStyle Hidden; Start-Sleep 2; $env:NYCKEL_UPDATE_FROM = 'http://127.0.0.1:8099'
+          $hub = Start-Process python -ArgumentList 'next\pretend-release.py', '99.0.0', 'next' -PassThru -WindowStyle Hidden; curl.exe -s -o NUL --retry 60 --retry-delay 1 --retry-connrefused http://127.0.0.1:8099/releases/latest; if ($LASTEXITCODE) { throw 'the pretend GitHub did not start' }; $env:NYCKEL_UPDATE_FROM = 'http://127.0.0.1:8099'
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{A9EB3920-9017-456F-8CC8-B9A9660C7212}_is1'
           # The installer may be writing the file right now. Then it isn't the next version yet.
           function Next($f) { try { (Test-Path $f) -and ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f)[-4..-1]) -eq 'next') } catch [IO.IOException] { $false } }
