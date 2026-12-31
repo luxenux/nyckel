@@ -97,7 +97,7 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 - On the same Navidrome? Your friends see your room in there and hop in with one click. It takes a recent Navidrome, one that knows `playbackReport`
 - On different servers? Send them your invitation. The two Nyckels talk to each other directly, and everyone plays the song from their own library. If they don't have it, they sit that one out
 - With Discord turned on, your profile carries the invitation too. Whoever accepts it needs Nyckel open with Discord turned on as well
-- Wireless speakers are always a bit late, so there's a **Speaker delay** slider to line them up
+- I line it up with what comes out of your speakers. Some wireless ones are later than they admit, so there's a **Speaker delay** slider too
 
 **Your year in music (wrapped)**
 - In December and January, Home invites you to look back: how long you listened, and your artists, songs, albums and genres of the year!

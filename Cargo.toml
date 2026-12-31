@@ -81,8 +81,8 @@ portable = ["native-tls/vendored"]
 
 [profile.release]
 opt-level = 3
-lto = "thin"
-codegen-units = 4
+lto = "fat"
+codegen-units = 1
 strip = true
 
 # What two copies say to each other is short, so this part is made small instead of fast.

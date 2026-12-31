@@ -236,12 +236,31 @@ fn peaks(s: &Arc<Spool>, song: &Song, hint: &str) -> Option<Vec<f32>> {
     Some(v)
 }
 
-fn open(s: &Arc<Spool>, song: &Song, hint: &str) -> Result<Safe<Decoder<Reader>>, String> {
+/// Every MP3 begins with a moment of silence that comes from how it is made. Files say how long, and the decoder leaves it
+/// out. A server that converts a song on the way doesn't know yet when it writes the start, so this goes by what is usual.
+const HUSH: u32 = 1105;
+fn hushed(mut r: impl Read + Seek) -> bool {
+    let mut b = [0; 10]; if r.read_exact(&mut b).is_err() { return false } let at = if &b[..3] == b"ID3" { 10 + b[6..].iter().fold(0, |n, x| n << 7 | (*x & 127) as u64) } else { 0 };
+    let mut f = vec![]; if r.seek(SeekFrom::Start(at)).is_err() || r.take(200).read_to_end(&mut f).is_err() || f.len() < 200 || f[0] != 255 || f[1] & 0xe0 != 0xe0 { return false }
+    // What comes before the label depends on the version and on mono or stereo. Where in it the maker's name is depends on what else it says.
+    let (one, mono) = (f[1] & 8 != 0, f[3] >> 6 == 3); let at = 4 + match (one, mono) { (true, false) => 32, (true, true) | (false, false) => 17, _ => 9 }; if ![b"Info", b"Xing"].iter().any(|t| f[at..].starts_with(*t)) { return true }
+    let has = f[at + 7]; let at = at + 8 + [(1, 4), (2, 4), (4, 100), (8, 4)].iter().filter(|x| has & x.0 != 0).map(|x| x.1).sum::<usize>(); ![b"LAME", b"Lavf", b"Lavc"].iter().any(|t| f[at..].starts_with(*t))
+}
+/// Leaves out so many frames at the start.
+struct Trim<S> { s: S, skip: u32, lead: Duration }
+impl<S: Source<Item = f32>> Trim<S> { fn new(s: S, n: u32) -> Trim<S> { Trim { skip: n * s.channels().get() as u32, lead: Duration::from_secs_f64(n as f64 / s.sample_rate().get() as f64), s } } }
+impl<S: Source<Item = f32>> Iterator for Trim<S> { type Item = f32; fn next(&mut self) -> Option<f32> { while self.skip > 0 { self.skip -= 1; self.s.next()?; } self.s.next() } }
+impl<S: Source<Item = f32>> Source for Trim<S> {
+    fn current_span_len(&self) -> Option<usize> { if self.skip > 0 { None } else { self.s.current_span_len() } } fn channels(&self) -> ChannelCount { self.s.channels() } fn sample_rate(&self) -> SampleRate { self.s.sample_rate() } fn total_duration(&self) -> Option<Duration> { self.s.total_duration().map(|d| d.saturating_sub(self.lead)) }
+    fn try_seek(&mut self, p: Duration) -> Result<(), SeekError> { self.s.try_seek(p + self.lead)?; self.skip = 0; Ok(()) }
+}
+
+fn open(s: &Arc<Spool>, song: &Song, hint: &str) -> Result<Trim<Safe<Decoder<Reader>>>, String> {
     let len = s.st.lock().unwrap().len; let bad = || format!("I can't make sense of the file for \"{}\". Sorry about that.", song.title); if !honest(Reader { s: s.clone(), pos: 0 }) { return Err(bad()) }
     let mut b = Decoder::builder().with_data(Reader { s: s.clone(), pos: 0 }).with_gapless(true).with_seekable(true).with_coarse_seek(false);
     if let Some(l) = len { b = b.with_byte_len(l) }
     if ["mp3", "flac", "ogg", "m4a", "wav", "aac"].contains(&hint) { b = b.with_hint(hint) }
-    safely(|| b.build().ok().map(Safe::new)).flatten().ok_or_else(bad)
+    let n = if hint == "mp3" && hushed(Reader { s: s.clone(), pos: 0 }) { HUSH } else { 0 }; safely(|| b.build().ok().map(Safe::new)).flatten().map(|d| Trim::new(d, n)).ok_or_else(bad)
 }
 
 /// Passes audio through untouched while copying a mono mix into a lock-free ring for the visuals.
@@ -571,6 +590,13 @@ mod tests {
 
     /// Ten seconds of near silence and four full of sound, so its seconds are of very different sizes. The rest of the
     /// song after a jump has to be as long as the shown time says, or the lyrics run along beside it.
+    /// The start of a converted song as Navidrome sends it has an empty label.
+    #[test]
+    fn the_silence_before_an_mp3_is_left_out() {
+        let frame = |flags: u8, name: &[u8]| { let mut f = vec![0xff, 0xfb, 0x90, 0xc4]; f.extend([0; 17]); f[3] = 0xc4; f.extend(b"Info"); f.extend([0, 0, 0, flags]); f.extend(vec![0; if flags == 15 { 112 } else { 0 }]); f.extend(name); f.resize(417, 0); f }; let id3 = |f: Vec<u8>| { let mut v = b"ID3\x04\0\0\0\0\x01\x05".to_vec(); v.extend([7; 133]); v.extend(f); v }; let c = |v: Vec<u8>| std::io::Cursor::new(v);
+        for name in [b"LAME3.100", b"Lavc60.31"] { assert!(!hushed(c(frame(15, name))) && !hushed(c(id3(frame(15, name)))) && !hushed(c(frame(0, name)))) } assert!(hushed(c(frame(15, &[0; 9]))) && hushed(c(id3(frame(15, &[0; 9]))))); let mut bare = frame(15, b""); bare[21] = 0; assert!(hushed(c(bare))); assert!(!hushed(c(b"fLaC".repeat(99))) && !hushed(c(vec![])));
+        let s = || rodio::buffer::SamplesBuffer::new(ChannelCount::new(2).unwrap(), SampleRate::new(1000).unwrap(), (0..4000).map(|x| x as f32).collect::<Vec<_>>()); let mut t = Trim::new(s(), 105); assert_eq!((t.next(), t.next()), (Some(210.0), Some(211.0))); t.try_seek(Duration::from_secs(1)).unwrap(); assert_eq!(t.next(), Some(2210.0)); assert_eq!(Trim::new(s(), 105).count(), 3790);
+    }
     #[test]
     fn a_jump_lands_where_it_says() {
         let data = include_bytes!("../assets/test/uneven.mp3"); let n = data.len() as u64; let song = Song { secs: 14.0, ..Default::default() };
