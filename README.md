@@ -92,6 +92,13 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 **Discord**
 - Yeup, we've got Rich Presence: the song, artist, album, cover and progress. It's off until you turn it on under **Settings, Discord**
 
+**Listening together**
+- Hear the same song at the same moment as your friends! Open a room with the button on the side (or press T), and pauses, jumps and song changes happen for everyone
+- On the same Navidrome? Your friends see your room in there and hop in with one click. It takes a recent Navidrome, one that knows `playbackReport`
+- On different servers? Send them your invitation. The two Nyckels talk to each other directly, and everyone plays the song from their own library. If they don't have it, they sit that one out
+- With Discord turned on, your profile carries the invitation too. Whoever accepts it needs Nyckel open with Discord turned on as well
+- I line it up with what comes out of your speakers. Some wireless ones are later than they admit, so there's a **Speaker delay** slider too
+
 **Your year in music (wrapped)**
 - In December and January, Home invites you to look back: how long you listened, and your artists, songs, albums and genres of the year!
 - Every part plays one of your top songs of the year. The sound button turns that off if ya don't wanna listen to it, and your own music comes back when you close it
@@ -106,12 +113,14 @@ You can add more servers later under **Settings, Accounts**. The equalizer, cros
 
 ## Privacy
 
-If you haven't noticed, Nyckel has no tracking, no ads and no account of its own! I collect literally nothing. Your music, your searches and what you play stay between you and your server, unless you turn on lyrics or Discord below. Internet radio comes straight from the stations you add. Nyckel contacts these other places, and you can turn all of them off in Settings:
+If you haven't noticed, Nyckel has no tracking, no ads and no account of its own! I collect literally nothing. Your music, your searches and what you play stay between you and your server, unless you turn on lyrics or Discord or listen together with someone. Internet radio comes straight from the stations you add. Nyckel contacts these other places, and you can turn all of them off in Settings:
 
 - **On GitHub** It asks when it starts and once a day while it stays open. GitHub sees your internet address and the version you have, as it would if you visited the download page. This is on by default!
 - **[lrclib.net](https://lrclib.net), for missing lyrics.** It gets the artist, title, album and length of the songs you play. This is off by default!
 - **Discord Rich Presence** Nyckel gives the Discord app on your computer the song, artist, album, a link to the cover and how far along you are! Discord puts that on your profile. What it does with it, and who can see it, is between you and Discord. Nothing is shown while the music is paused. This is off until you turn it on.
 - **[MusicBrainz](https://musicbrainz.org) and its sister sites [ListenBrainz](https://listenbrainz.org) and [Cover Art Archive](https://coverartarchive.org), for the covers on Discord.** Discord needs a public picture, and a link to a cover on your own server would give away your sign-in. So Nyckel looks for the same cover there, and those three see the artist, album and title of what you play. This only happens while the Discord switch is on and Discord is open.
+- **Listening together, only while you're in a room.** On a shared Navidrome, everyone on that server can see your room, what plays in it and who's there. Without a shared server, Nyckel uses [iroh](https://www.iroh.computer) so that the two of you can find each other. Its public servers see your internet address and pass on encrypted messages when nothing else gets through, but they can't read them. You and your friends see each other's internet address, your user name and the song's title, artist, album and length. No music is ever sent! Opening a room uses this right away, so turn off **Direct connections** under **Settings, Listening together** if you only want people on your own server.
+- **An invitation is a key.** Anyone who has it can come in until you close the room, and with Discord turned on, Discord gets it too.
 
 For your year in music, Nyckel writes down which songs you play and when. That stays in the settings folder on your computer. You can turn it off or delete it under **Settings, Your year in music**.
 

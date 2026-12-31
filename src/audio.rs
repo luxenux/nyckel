@@ -4,7 +4,7 @@
 //! A clip is a song that only accompanies what is on screen. It plays in place of the music, which waits where it was.
 use crate::{api::{Api, Song}, store::Level};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded, unbounded};
-use crate::{eq::{Curve, Desk, Eq, Gains, flat}, guard::{Safe, honest, safely}, rate::Rate};
+use crate::{bend::{Bend, Pace, since}, eq::{Curve, Desk, Eq, Gains, flat}, guard::{Safe, honest, safely}, rate::Rate};
 use rodio::{ChannelCount, Decoder, Player, SampleRate, Source, mixer::Mixer, source::SeekError};
 use std::{
     collections::VecDeque,
@@ -15,7 +15,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub enum Cmd { Load { song: Arc<Song>, play: bool }, Next(Option<Arc<Song>>), Clip(Option<Arc<Song>>), Play(bool), Seek(f32), Volume(f32), Tune { fade: f32, level: Level, eq: Option<Gains> }, Stop }
+pub enum Cmd { Load { song: Arc<Song>, play: bool }, Next(Option<Arc<Song>>), Clip(Option<Arc<Song>>), Play(bool), Seek(f32), Volume(f32), Tune { fade: f32, level: Level, eq: Option<Gains> }, Aim(Option<Aim>), Stop }
+/// Where a song is at a moment. `Aim` is where it should be, for someone who listens along, and is only heeded while that
+/// song plays.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Aim { pub id: String, pub at: Instant, pub pos: f64 }
+impl Aim { pub fn by(&self, t: Instant) -> f64 { self.pos + since(t, self.at) } }
 /// `Clip` says whether that clip sounds now, or is over or couldn't be played.
 pub enum Ev { Advanced(String), Heard(String), Ended, Peaks(String, Arc<Vec<f32>>), Failed(String), Title(String, String), Clip(String, bool) }
 
@@ -23,12 +28,20 @@ const RING: usize = 4096;
 /// Enough data to start playing without waiting for the whole file.
 const HEAD: u64 = 384 << 10;
 
-pub struct Shared { pos: AtomicU32, pub buffering: AtomicBool, ring: Vec<AtomicU32>, head: AtomicUsize, rate: AtomicU32, pub clock: AtomicU32, load: Mutex<Option<(String, Arc<Spool>)>> }
+pub struct Shared { pos: AtomicU32, pub buffering: AtomicBool, ring: Vec<AtomicU32>, head: AtomicUsize, rate: AtomicU32, pub clock: AtomicU32, load: Mutex<Option<(String, Arc<Spool>)>>, line: Mutex<Option<Aim>>, off: AtomicU32, pub lag: AtomicU32, late: Arc<AtomicU32>, #[cfg(test)] card: Mutex<Option<(Instant, f64)>> }
 impl Shared {
-    pub fn new() -> Arc<Shared> { Arc::new(Shared { pos: 0.into(), buffering: false.into(), ring: (0..RING).map(|_| AtomicU32::new(0)).collect(), head: 0.into(), rate: 44100.into(), clock: 0.into(), load: Mutex::default() }) }
+    pub fn new() -> Arc<Shared> { Arc::new(Shared { pos: 0.into(), buffering: false.into(), ring: (0..RING).map(|_| AtomicU32::new(0)).collect(), head: 0.into(), rate: 44100.into(), clock: 0.into(), load: Mutex::default(), line: Mutex::default(), off: f32::NAN.to_bits().into(), lag: 0.into(), late: Arc::default(), #[cfg(test)] card: Mutex::default() }) }
     /// Where the next play will begin, while nothing is loaded.
     pub fn park(&self, at: f32) { self.pos.store(at.to_bits(), Relaxed) }
     pub fn pos(&self) -> f32 { f32::from_bits(self.pos.load(Relaxed)) }
+    /// Exactly where the song that plays is. `None` while nothing sounds, or it has only just begun.
+    pub fn line(&self) -> Option<Aim> { self.line.lock().unwrap().clone() }
+    /// The same, but as it can be heard: speakers may be late by `lag` seconds.
+    pub fn heard(&self) -> Option<Aim> { let l = self.line()?; Some(Aim { pos: l.pos - f32::from_bits(self.lag.load(Relaxed)) as f64, ..l }) }
+    /// When something that is played now can be heard.
+    fn soon(&self) -> Instant { Instant::now() + Duration::from_secs_f32(f32::from_bits(self.late.load(Relaxed))) }
+    /// How many seconds the song is away from where it should be, for someone who listens along.
+    pub fn off(&self) -> Option<f32> { Some(f32::from_bits(self.off.load(Relaxed))).filter(|x| x.is_finite()) }
     /// How much of a song has arrived, from 0 to 1. It is 0 while the server hasn't said how much there will be.
     pub fn loaded(&self, id: &str) -> f32 { self.load.lock().unwrap().as_ref().filter(|l| l.0 == id).map_or(0.0, |l| l.1.loaded()) }
     /// Since when nothing has come of a song that was asked for, whether the server downloads it first, and whether it said that the song isn't ready.
@@ -100,7 +113,7 @@ fn temp() -> io::Result<File> {
 }
 
 enum Feed { File(Arc<Spool>), Live(Arc<Live>) }
-struct Track { song: Arc<Song>, feed: Feed, gain: Arc<AtomicU32>, tapped: Arc<AtomicBool>, mp3: bool, hint: String }
+struct Track { song: Arc<Song>, feed: Feed, gain: Arc<AtomicU32>, tapped: Arc<AtomicBool>, mp3: bool, hint: String, pace: Arc<Pace> }
 impl Drop for Track { fn drop(&mut self) { match &self.feed { Feed::File(s) => s.cancel.store(true, Relaxed), Feed::Live(l) => l.cancel.store(true, Relaxed) } } }
 impl Track {
     fn state(&self) -> (bool, Option<String>) { match &self.feed { Feed::File(s) => { let st = s.st.lock().unwrap(); (st.ready(s.wait_for_download), st.error.clone()) } Feed::Live(l) => (l.fmt.lock().unwrap().is_some() && l.rx.len() > 6, l.error.lock().unwrap().clone()) } }
@@ -111,7 +124,7 @@ impl Track {
 
 /// `brief` is for a song that is only wanted right now, and not waited for.
 fn fetch(api: Api, song: Arc<Song>, mp3: bool, brief: bool, ev: Sender<Ev>, wake: egui::Context) -> io::Result<Track> {
-    let track = |feed, hint: &str| Track { song: song.clone(), feed, gain: Arc::new(1f32.to_bits().into()), tapped: Arc::new(true.into()), mp3, hint: hint.into() };
+    let track = |feed, hint: &str| Track { song: song.clone(), feed, gain: Arc::new(1f32.to_bits().into()), tapped: Arc::new(true.into()), mp3, hint: hint.into(), pace: Arc::default() };
     if !song.live.is_empty() { return Ok(track(Feed::Live(tune_in(api, &song, ev, wake)?), "")) }
     let rate = api.stream(&song, mp3).1;
     let spool = Arc::new(Spool { file: temp()?, st: Default::default(), cv: Condvar::new(), cancel: AtomicBool::new(false), wait_for_download: api.downloads_on_demand(&song), late: false.into(), asked: Instant::now() });
@@ -223,12 +236,31 @@ fn peaks(s: &Arc<Spool>, song: &Song, hint: &str) -> Option<Vec<f32>> {
     Some(v)
 }
 
-fn open(s: &Arc<Spool>, song: &Song, hint: &str) -> Result<Safe<Decoder<Reader>>, String> {
+/// Every MP3 begins with a moment of silence that comes from how it is made. Files say how long, and the decoder leaves it
+/// out. A server that converts a song on the way doesn't know yet when it writes the start, so this goes by what is usual.
+const HUSH: u32 = 1105;
+fn hushed(mut r: impl Read + Seek) -> bool {
+    let mut b = [0; 10]; if r.read_exact(&mut b).is_err() { return false } let at = if &b[..3] == b"ID3" { 10 + b[6..].iter().fold(0, |n, x| n << 7 | (*x & 127) as u64) } else { 0 };
+    let mut f = vec![]; if r.seek(SeekFrom::Start(at)).is_err() || r.take(200).read_to_end(&mut f).is_err() || f.len() < 200 || f[0] != 255 || f[1] & 0xe0 != 0xe0 { return false }
+    // What comes before the label depends on the version and on mono or stereo. Where in it the maker's name is depends on what else it says.
+    let (one, mono) = (f[1] & 8 != 0, f[3] >> 6 == 3); let at = 4 + match (one, mono) { (true, false) => 32, (true, true) | (false, false) => 17, _ => 9 }; if ![b"Info", b"Xing"].iter().any(|t| f[at..].starts_with(*t)) { return true }
+    let has = f[at + 7]; let at = at + 8 + [(1, 4), (2, 4), (4, 100), (8, 4)].iter().filter(|x| has & x.0 != 0).map(|x| x.1).sum::<usize>(); ![b"LAME", b"Lavf", b"Lavc"].iter().any(|t| f[at..].starts_with(*t))
+}
+/// Leaves out so many frames at the start.
+struct Trim<S> { s: S, skip: u32, lead: Duration }
+impl<S: Source<Item = f32>> Trim<S> { fn new(s: S, n: u32) -> Trim<S> { Trim { skip: n * s.channels().get() as u32, lead: Duration::from_secs_f64(n as f64 / s.sample_rate().get() as f64), s } } }
+impl<S: Source<Item = f32>> Iterator for Trim<S> { type Item = f32; fn next(&mut self) -> Option<f32> { while self.skip > 0 { self.skip -= 1; self.s.next()?; } self.s.next() } }
+impl<S: Source<Item = f32>> Source for Trim<S> {
+    fn current_span_len(&self) -> Option<usize> { if self.skip > 0 { None } else { self.s.current_span_len() } } fn channels(&self) -> ChannelCount { self.s.channels() } fn sample_rate(&self) -> SampleRate { self.s.sample_rate() } fn total_duration(&self) -> Option<Duration> { self.s.total_duration().map(|d| d.saturating_sub(self.lead)) }
+    fn try_seek(&mut self, p: Duration) -> Result<(), SeekError> { self.s.try_seek(p + self.lead)?; self.skip = 0; Ok(()) }
+}
+
+fn open(s: &Arc<Spool>, song: &Song, hint: &str) -> Result<Trim<Safe<Decoder<Reader>>>, String> {
     let len = s.st.lock().unwrap().len; let bad = || format!("I can't make sense of the file for \"{}\". Sorry about that.", song.title); if !honest(Reader { s: s.clone(), pos: 0 }) { return Err(bad()) }
     let mut b = Decoder::builder().with_data(Reader { s: s.clone(), pos: 0 }).with_gapless(true).with_seekable(true).with_coarse_seek(false);
     if let Some(l) = len { b = b.with_byte_len(l) }
     if ["mp3", "flac", "ogg", "m4a", "wav", "aac"].contains(&hint) { b = b.with_hint(hint) }
-    safely(|| b.build().ok().map(Safe::new)).flatten().ok_or_else(bad)
+    let n = if hint == "mp3" && hushed(Reader { s: s.clone(), pos: 0 }) { HUSH } else { 0 }; safely(|| b.build().ok().map(Safe::new)).flatten().map(|d| Trim::new(d, n)).ok_or_else(bad)
 }
 
 /// Passes audio through untouched while copying a mono mix into a lock-free ring for the visuals.
@@ -266,24 +298,32 @@ impl Audio {
     /// `silent` renders without opening a sound device, paced by `Shared::clock`.
     pub fn start(api: Api, ctx: egui::Context, silent: bool, sh: Arc<Shared>) -> Audio {
         let ((tx, crx), (etx, rx)) = (unbounded(), unbounded()); sh.pos.store(0, Relaxed); sh.buffering.store(false, Relaxed);
-        let mut e = Engine { api, ctx, silent, sh: sh.clone(), ev: etx, device: None, mixer: None, rate: 44100, cur: None, next: None, joined: None, fading: vec![], parked: None, clip: None, coming: None, ebb: None, vol: 0.8, want: false, fade: 0.0, level: Level::Off, eq: None, desk: Arc::default() };
+        let mut e = Engine { api, ctx, silent, sh: sh.clone(), ev: etx, device: None, mixer: None, rate: 44100, cur: None, next: None, joined: None, fading: vec![], parked: None, clip: None, coming: None, ebb: None, vol: 0.8, want: false, fade: 0.0, level: Level::Off, eq: None, desk: Arc::default(), aim: None, calm: Instant::now() };
         thread::Builder::new().name("audio".into()).spawn(move || e.run(crx)).expect("spawn audio thread");
         Audio { tx, rx, sh }
     }
     pub fn send(&self, c: Cmd) { let _ = self.tx.send(c); }
 }
 
+/// How far a song may be from where it should be, in seconds, before it jumps, and before it leaps over the difference.
+/// Anything less is made up for by playing a little faster or slower.
+/// After it was moved it takes `CALM` until its place is known again.
+const CALM: Duration = Duration::from_millis(300);
+const FAR: f64 = 0.35;
+const NEAR: f64 = 0.010;
 /// `rise` runs from 0 to 1 over `over` seconds while this track fades in under the last one.
-struct Current { track: Track, player: Player, live: bool, heard: bool, seek: Option<f32>, rise: f32, over: f32 }
+struct Current { track: Track, player: Player, live: bool, heard: bool, seek: Option<f32>, rise: f32, over: f32, lean: bool }
 struct Clip { track: Track, player: Player, rise: f32 }
 /// How long one clip takes to turn into the next, and the music into the first one and back.
 const BLEND: f32 = 0.9;
 struct Engine {
     api: Api, ctx: egui::Context, silent: bool, sh: Arc<Shared>, ev: Sender<Ev>,
-    device: Option<rodio::MixerDeviceSink>, mixer: Option<Mixer>, rate: u32,
+    device: Option<crate::card::Card>, mixer: Option<Mixer>, rate: u32,
     cur: Option<Current>, next: Option<Track>, joined: Option<Track>, fading: Vec<(Player, f32, f32)>, parked: Option<Arc<Song>>,
     /// The clip that sounds, the one on its way, and how much is left of the music while it makes way for the first.
     clip: Option<Clip>, coming: Option<Track>, ebb: Option<f32>, vol: f32, want: bool, fade: f32, level: Level, eq: Option<Gains>, desk: Arc<Desk>,
+    /// Where the song should be, for someone who listens along, and until when to leave it alone after moving it.
+    aim: Option<Aim>, calm: Instant,
 }
 /// Two songs fading along this curve keep the same total power.
 fn curve(t: f32) -> f32 { (t.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin() }
@@ -299,10 +339,10 @@ impl Engine {
     fn fit<S: Source<Item = f32> + Send + 'static>(&self, s: S) -> Box<dyn Source<Item = f32> + Send> { match SampleRate::new(self.rate) { Some(r) if r != s.sample_rate() => Box::new(Rate::new(s, r)), _ => Box::new(s) } }
     fn source(&self, t: &Track) -> Result<Box<dyn Source<Item = f32> + Send>, String> {
         let g = self.gain(&t.song); t.gain.store(g.to_bits(), Relaxed); let (sh, on, gain) = (self.sh.clone(), t.tapped.clone(), t.gain.clone());
-        Ok(match &t.feed {
+        let s = match &t.feed {
             Feed::File(s) => self.fit(Tap { s: open(s, &t.song, &t.hint)?, sh, on, gain, g, acc: 0.0, ch: 0 }),
             Feed::Live(l) => { let (ch, rate) = l.fmt.lock().unwrap().ok_or("The station isn't ready yet.")?; self.fit(Tap { s: Air { rx: l.rx.clone(), buf: vec![].into_iter(), ch, rate }, sh, on, gain, g, acc: 0.0, ch: 0 }) }
-        })
+        }; Ok(Box::new(Bend::new(s, t.pace.clone())))
     }
 
     fn run(&mut self, rx: Receiver<Cmd>) {
@@ -355,14 +395,20 @@ impl Engine {
             Cmd::Seek(t) => if let Some(c) = self.cur.as_mut().filter(|c| c.track.song.live.is_empty()) { c.seek = Some(t); self.sh.pos.store(t.to_bits(), Relaxed) },
             Cmd::Volume(v) => { self.vol = v; if let Some(c) = &self.cur { c.player.set_volume(v * curve(c.rise) * curve(self.ebb.unwrap_or(1.0))) } if let Some(c) = &self.clip { c.player.set_volume(v * curve(c.rise)) } }
             Cmd::Tune { fade, level, eq } => { self.fade = fade; self.level = level; let eq = eq.filter(|g| !flat(g)); if eq != self.eq { self.eq = eq; self.shape() } for t in self.cur.iter().map(|c| &c.track).chain(&self.next).chain(&self.joined).chain(self.clip.iter().map(|c| &c.track)).chain(&self.coming) { t.gain.store(self.gain(&t.song).to_bits(), Relaxed) } }
-            Cmd::Stop => { self.clip = None; self.coming = None; self.ebb = None; self.cur = None; self.next = None; self.joined = None; self.parked = None; self.fading.clear(); self.want = false; self.mixer = None; self.device = None; self.sh.pos.store(0, Relaxed); self.sh.buffering.store(false, Relaxed) }
+            Cmd::Aim(a) => {
+                // Whoever stops listening along goes on at the usual speed from wherever that is.
+                if a.is_none() { self.sh.off.store(f32::NAN.to_bits(), Relaxed); if let Some(c) = &self.cur { c.track.pace.lean(0.0) } }
+                // A song that hasn't started yet starts in the right place.
+                if let (Some(a), Some(c)) = (&a, &mut self.cur) && a.id == c.track.song.id && !c.live && c.seek.is_none() && a.by(self.sh.soon()) > 0.05 { c.seek = Some(a.by(self.sh.soon()) as f32) } self.aim = a
+            }
+            Cmd::Stop => { self.aim = None; self.clip = None; self.coming = None; self.ebb = None; self.cur = None; self.next = None; self.joined = None; self.parked = None; self.fading.clear(); self.want = false; self.mixer = None; self.device = None; self.sh.pos.store(0, Relaxed); self.sh.buffering.store(false, Relaxed) }
         }
     }
     /// Opens the sound card, unless that has been done.
     fn open(&mut self) -> Result<(), String> {
         if self.mixer.is_some() { return Ok(()) } if self.silent { self.mixer = Some(dummy(self.sh.clone())); return Ok(()) }
-        let mut d = rodio::DeviceSinkBuilder::open_default_sink().map_err(|e| format!("I can't find anything to play sound on: {e}"))?; d.log_on_drop(false); let (ch, rate) = (d.config().channel_count(), d.config().sample_rate()); self.rate = rate.get(); self.shape();
-        let (m, out) = rodio::mixer::mixer(ch, rate); d.mixer().add(Eq::new(out, self.desk.clone())); self.mixer = Some(m); self.device = Some(d); Ok(())
+        let d = crate::card::open(self.sh.late.clone())?; self.rate = d.rate.get(); self.shape();
+        let (m, out) = rodio::mixer::mixer(d.ch, d.rate); d.mixer.add(Eq::new(out, self.desk.clone())); self.mixer = Some(m); self.device = Some(d); Ok(())
     }
     /// Pauses the music. Pausing a station hangs up; it is live, so playing again tunes back in.
     fn rest(&mut self) {
@@ -389,11 +435,22 @@ impl Engine {
     }
     fn load(&mut self, track: Track) {
         let player = Player::connect_new(self.mixer.as_ref().unwrap()); player.set_volume(self.vol); if !self.want { player.pause() }
-        self.sh.pos.store(0, Relaxed); self.sh.buffering.store(true, Relaxed); self.cur = Some(Current { track, player, live: false, heard: false, seek: None, rise: 1.0, over: 1.0 });
+        self.sh.pos.store(0, Relaxed); self.sh.buffering.store(true, Relaxed); self.cur = Some(Current { track, player, live: false, heard: false, seek: None, rise: 1.0, over: 1.0, lean: false });
+        if let (Some(a), Some(c)) = (&self.aim, &mut self.cur) && a.id == c.track.song.id && a.by(self.sh.soon()) > 0.05 { c.seek = Some(a.by(self.sh.soon()) as f32); c.player.set_volume(0.0) }
+    }
+
+    /// Notes where the song is, and moves it to where it should be if someone listens along.
+    fn steer(&mut self, c: &mut Current) {
+        let now = Instant::now(); let id = &c.track.song.id; let here = c.track.pace.at(now).filter(|_| self.want); *self.sh.line.lock().unwrap() = here.map(|pos| Aim { id: id.clone(), at: now, pos });
+        let Some(a) = self.aim.as_ref().filter(|a| &a.id == id && self.want) else { return }; let want = a.by(now); if want < 0.0 || want > c.track.song.secs as f64 - 0.4 || now < self.calm || c.track.pace.hopping() { return }
+        let Some(here) = here else { if (want - self.sh.pos() as f64).abs() > 1.0 { c.seek = Some(want as f32) } return }; let off = want - here; self.sh.off.store((off as f32).to_bits(), Relaxed); let pace = &c.track.pace;
+        if off.abs() > FAR { pace.lean(0.0); c.seek = Some(want as f32) }
+        else if off.abs() > NEAR { pace.lean(0.0); pace.hop((off * self.rate as f64) as i64); self.calm = now + CALM }
+        else { c.lean = if off.abs() > if c.lean { 0.0003 } else { 0.0012 } { pace.lean(off / 1.5); true } else { pace.lean(0.0); false } }
     }
 
     fn tick(&mut self) {
-        let Some(mut c) = self.cur.take() else { return }; let air = !c.track.song.live.is_empty();
+        let Some(mut c) = self.cur.take() else { *self.sh.line.lock().unwrap() = None; return }; let air = !c.track.song.live.is_empty();
         if !c.live {
             let (ready, error) = c.track.state();
             if let Some(e) = error { return self.give_up(e) }
@@ -409,9 +466,11 @@ impl Engine {
         if c.live {
             if let Some(t) = c.seek {
                 // Only jump to parts that have already arrived; until then the seek stays pending.
-                let there = c.track.has(t); self.sh.buffering.store(!there, Relaxed);
-                if there { if let Ok(t) = Duration::try_from_secs_f32(t.max(0.0)) { let _ = c.player.try_seek(t); } c.seek = None }
-            } else { self.sh.pos.store(c.player.get_pos().as_secs_f32().to_bits(), Relaxed) }
+                // Whoever listens along jumps to where the others are by then.
+                let now = Instant::now(); let soon = self.sh.soon(); let aim = self.aim.as_ref().filter(|a| a.id == c.track.song.id).map(|a| a.by(soon)); let t = aim.map_or(t, |a| a as f32);
+                let there = c.track.has(t) || aim.is_some_and(|a| a > c.track.song.secs as f64); self.sh.buffering.store(!there, Relaxed); if aim.is_some() && !there { c.player.set_volume(0.0) }
+                if there { if let Ok(t) = Duration::try_from_secs_f64(aim.unwrap_or(t as f64).max(0.0)) { let _ = c.player.try_seek(t); } c.seek = None; if aim.is_some() { c.player.set_volume(0.0); c.rise = 0.0; c.over = 0.25; self.calm = now + CALM } }
+            } else { self.sh.pos.store(((c.player.get_pos().as_secs_f64() + c.track.pace.slid()).max(0.0) as f32).to_bits(), Relaxed); self.steer(&mut c) }
             let left = c.track.song.secs - self.sh.pos();
             if self.want && c.seek.is_none() && !air && self.joined.is_none() && self.next.as_ref().is_some_and(|n| n.state().0) {
                 // Songs that follow each other on an album always run on; anything else may overlap.
@@ -421,7 +480,7 @@ impl Engine {
                     match self.source(&n) {
                         Ok(s) if blend => {
                             let player = Player::connect_new(self.mixer.as_ref().unwrap()); player.set_volume(0.0); player.append(s); c.track.tapped.store(false, Relaxed); self.fading.push((c.player, c.rise, over)); let id = n.song.id.clone();
-                            self.sh.pos.store(0, Relaxed); self.cur = Some(Current { track: n, player, live: true, heard: false, seek: None, rise: 0.0, over }); return self.tell(Ev::Advanced(id))
+                            self.sh.pos.store(0, Relaxed); self.cur = Some(Current { track: n, player, live: true, heard: false, seek: None, rise: 0.0, over, lean: false }); return self.tell(Ev::Advanced(id))
                         }
                         Ok(s) => { c.player.append(s); self.joined = Some(n) }
                         Err(_) if !n.mp3 => self.next = self.get(n.song.clone(), true).ok(),
@@ -456,6 +515,7 @@ fn dummy(sh: Arc<Shared>) -> Mixer {
         let mut t = f32::from_bits(sh.clock.load(Relaxed));
         loop {
             let c = f32::from_bits(sh.clock.load(Relaxed));
+            #[cfg(test)] if let Some((t0, fast)) = *sh.card.lock().unwrap() { crate::card::due(t0 + Duration::from_secs_f64(t as f64 / fast)) }
             for _ in 0..((c - t).clamp(0.0, 1.0) * 88200.0) as usize & !1 { src.next(); }
             t = c;
             thread::sleep(Duration::from_millis(4));
@@ -531,6 +591,13 @@ mod tests {
 
     /// Ten seconds of near silence and four full of sound, so its seconds are of very different sizes. The rest of the
     /// song after a jump has to be as long as the shown time says, or the lyrics run along beside it.
+    /// The start of a converted song as Navidrome sends it has an empty label.
+    #[test]
+    fn the_silence_before_an_mp3_is_left_out() {
+        let frame = |flags: u8, name: &[u8]| { let mut f = vec![0xff, 0xfb, 0x90, 0xc4]; f.extend([0; 17]); f[3] = 0xc4; f.extend(b"Info"); f.extend([0, 0, 0, flags]); f.extend(vec![0; if flags == 15 { 112 } else { 0 }]); f.extend(name); f.resize(417, 0); f }; let id3 = |f: Vec<u8>| { let mut v = b"ID3\x04\0\0\0\0\x01\x05".to_vec(); v.extend([7; 133]); v.extend(f); v }; let c = |v: Vec<u8>| std::io::Cursor::new(v);
+        for name in [b"LAME3.100", b"Lavc60.31"] { assert!(!hushed(c(frame(15, name))) && !hushed(c(id3(frame(15, name)))) && !hushed(c(frame(0, name)))) } assert!(hushed(c(frame(15, &[0; 9]))) && hushed(c(id3(frame(15, &[0; 9]))))); let mut bare = frame(15, b""); bare[21] = 0; assert!(hushed(c(bare))); assert!(!hushed(c(b"fLaC".repeat(99))) && !hushed(c(vec![])));
+        let s = || rodio::buffer::SamplesBuffer::new(ChannelCount::new(2).unwrap(), SampleRate::new(1000).unwrap(), (0..4000).map(|x| x as f32).collect::<Vec<_>>()); let mut t = Trim::new(s(), 105); assert_eq!((t.next(), t.next()), (Some(210.0), Some(211.0))); t.try_seek(Duration::from_secs(1)).unwrap(); assert_eq!(t.next(), Some(2210.0)); assert_eq!(Trim::new(s(), 105).count(), 3790);
+    }
     #[test]
     fn a_jump_lands_where_it_says() {
         let data = include_bytes!("../assets/test/uneven.mp3"); let n = data.len() as u64; let song = Song { secs: 14.0, ..Default::default() };
@@ -661,5 +728,26 @@ mod tests {
         a.send(Cmd::Clip(Some(song("two")))); until("clip two true"); a.send(Cmd::Play(true)); a.send(Cmd::Clip(Some(song("gone")))); until("clip gone false"); assert_eq!(sh.pos(), at, "the music waits, whatever happens to the clips");
         a.send(Cmd::Clip(None)); thread::sleep(Duration::from_millis(200)); assert_eq!(sh.pos(), at); a.send(Cmd::Play(true)); wait_for(|| sh.pos() > at + 0.3); assert!(sh.pos() < at + 1.5, "and goes on from there"); thread::sleep(Duration::from_millis(100)); until("clip gone false");
         assert_eq!(said, ["heard mine", "clip one true", "clip two true", "clip gone false"], "nothing else is reported");
+    }
+
+    /// A server that sends the same twenty minutes of sound to everyone, as fast as it can.
+    fn long_song() -> (Api, Arc<Song>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap(); let base = format!("http://{}", listener.local_addr().unwrap()); let n = 44_100u32 * 2 * 300; let mut wav = b"RIFF".to_vec(); wav.extend((36 + n).to_le_bytes()); wav.extend(b"WAVEfmt "); wav.extend(16u32.to_le_bytes()); wav.extend([1, 0, 1, 0]); wav.extend(44_100u32.to_le_bytes()); wav.extend(88_200u32.to_le_bytes()); wav.extend([2, 0, 16, 0]); wav.extend(b"data"); wav.extend(n.to_le_bytes()); wav.resize(44 + n as usize, 9); let wav = Arc::new(wav);
+        thread::spawn(move || for s in listener.incoming() { let (mut s, wav) = (s.unwrap(), wav.clone()); thread::spawn(move || { for line in BufReader::new(&mut s).lines() { if line.is_ok_and(|l| l.is_empty()) { break } } let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", wav.len()); let _ = s.write_all(&wav); }); });
+        (Api::new(crate::store::Server { base, ..Default::default() }, "test".into(), Arc::default()), Arc::new(Song { id: "long".into(), suffix: "wav".into(), secs: 300.0, ..Default::default() }))
+    }
+    /// A sound card that runs `fast` times as fast as it should.
+    fn card(sh: &Arc<Shared>, fast: f64) { let sh = sh.clone(); let t = Instant::now(); *sh.card.lock().unwrap() = Some((t, fast)); thread::spawn(move || loop { sh.clock.store(((t.elapsed().as_secs_f64() * fast) as f32).to_bits(), Relaxed); thread::sleep(Duration::from_millis(4)) }); }
+
+    /// Someone joins in the middle, on a computer whose sound card runs a little fast, and stays level from then on, also
+    /// when the other one jumps.
+    #[test]
+    fn listening_along_stays_level() {
+        let (api, song) = long_song(); let (one, two) = (Shared::new(), Shared::new()); card(&one, 1.0); card(&two, 1.0003); let start = |sh: &Arc<Shared>| Audio::start(api.clone(), egui::Context::default(), true, sh.clone()); let (a, b) = (start(&one), start(&two));
+        a.send(Cmd::Load { song: song.clone(), play: true }); a.send(Cmd::Seek(20.0)); wait_for(|| one.line().is_some_and(|l| l.pos > 20.5));
+        let apart = || { let (x, y) = (one.line()?, two.line()?); let t = Instant::now(); Some(y.by(t) - x.by(t)) };
+        let follow = |secs: f32, from: f32| { let (t, mut worst, mut last) = (Instant::now(), 0f64, 0.0); while t.elapsed().as_secs_f32() < secs { b.send(Cmd::Aim(one.line())); thread::sleep(Duration::from_millis(100)); if let Some(d) = apart() { last = d; if t.elapsed().as_secs_f32() > from { worst = worst.max(d.abs()) } } } println!("at most {:.2} ms apart, {:.2} ms at the end", worst * 1000.0, last * 1000.0); worst };
+        b.send(Cmd::Aim(one.line())); b.send(Cmd::Load { song, play: true }); let w = follow(9.0, 5.0); assert!(w < 0.004, "{w}");
+        a.send(Cmd::Seek(150.0)); let w = follow(8.0, 5.0); assert!(w < 0.004, "{w}"); assert!(two.pos() > 150.0 && (two.pos() - one.pos()).abs() < 0.1);
     }
 }
