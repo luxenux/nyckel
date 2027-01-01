@@ -748,6 +748,8 @@ mod tests {
         let apart = || { let (x, y) = (one.line()?, two.line()?); let t = Instant::now(); Some(y.by(t) - x.by(t)) };
         let follow = |secs: f32, from: f32| { let (t, mut worst, mut last) = (Instant::now(), 0f64, 0.0); while t.elapsed().as_secs_f32() < secs { b.send(Cmd::Aim(one.line())); thread::sleep(Duration::from_millis(100)); if let Some(d) = apart() { last = d; if t.elapsed().as_secs_f32() > from { worst = worst.max(d.abs()) } } } println!("at most {:.2} ms apart, {:.2} ms at the end", worst * 1000.0, last * 1000.0); worst };
         b.send(Cmd::Aim(one.line())); b.send(Cmd::Load { song, play: true }); let w = follow(9.0, 5.0); assert!(w < 0.004, "{w}");
-        a.send(Cmd::Seek(150.0)); let w = follow(8.0, 5.0); assert!(w < 0.004, "{w}"); assert!(two.pos() > 150.0 && (two.pos() - one.pos()).abs() < 0.1);
+        a.send(Cmd::Seek(150.0)); let w = follow(8.0, 5.0); assert!(w < 0.004, "{w}");
+        // What they show is as old as their last turn, and a busy computer may have skipped one.
+        wait_for(|| two.pos() > 150.0 && (two.pos() - one.pos()).abs() < 0.1);
     }
 }
