@@ -2,10 +2,14 @@ Nyckel is a music player for Navidrome, Jellyfin and other Subsonic servers.
 
 ## What's new
 
-- On Linux, "Match system" really matches your system now! It always gave you the dark look before, whatever your desktop said. Sorry about that!
-- If your desktop goes dark in the evening and light in the morning by itself, I go along with it, also while I'm open.
-- Never told your desktop which one you like? Then I'm light now, like your other apps. You can still pick Dark in Settings.
-- On Windows or Mac? Nothing changes for you this time :)
+- You can listen together now! Open a room with the new button on the side, or press T, and your friends hear the same song at the same moment. Pauses, jumps and song changes happen for everyone.
+- On the same Navidrome? Your friends see your room and hop in with one click. That takes a recent Navidrome.
+- On different servers? Send them your invitation. Everyone plays the song from their own library, so no music is sent. If someone doesn't have it, they sit that one out.
+- With Discord turned on, your profile carries the invitation too. Whoever accepts it needs me open, with Discord turned on as well.
+- For friends on other servers, we connect directly. You then see each other's internet address, and iroh.computer's public servers help us find each other. It's only used while you're in a room, and Settings has a switch for it.
+- This is brand new! If you hear yourself behind the others, try Speaker delay. If something's still off, please tell me :)
+- Songs your server converts to MP3 start without that tiny bit of silence now.
+- I got a few MB bigger for all this. Sorry about that!
 
 ## Installation
 
